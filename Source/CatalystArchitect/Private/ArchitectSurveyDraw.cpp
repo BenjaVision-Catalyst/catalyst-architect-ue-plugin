@@ -14,8 +14,8 @@ const FLinearColor Laser(.2f, .85f, 1.f);
 
 const FLinearColor SetBlue(.025f, .16f, .72f);
 const FLinearColor SetFlash(.7f, .96f, 1.f);
-constexpr double FlashPauseSeconds = .09;
-constexpr double FlashSeconds = .84;
+constexpr double FlashPauseSeconds = .035;
+constexpr double FlashSeconds = .36;
 constexpr double PulseSeconds = 2.4;
 constexpr double StandRingRadiusCm = 32.;
 
