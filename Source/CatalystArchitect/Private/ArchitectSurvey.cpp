@@ -21,7 +21,7 @@ FVector CellTop(const FArchitectCell& Cell)
 }
 
 TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurveyShape Shape,
-    const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees)
+    const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees, TOptional<FVector> BodyFoot)
 {
     if (FootCell.RadiusMeters <= 0 || BodyAim.ContainsNaN() || BodyAim.IsNearlyZero()
         || !FMath::IsFinite(CircleTiltDegrees))
@@ -29,10 +29,15 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
         return {};
     }
 
-    const FVector Anchor = CellTop(FootCell);
+    FVector Anchor = CellTop(FootCell);
     const FVector Up = Anchor.GetSafeNormal();
     if (Shape == EArchitectSurveyShape::Circle)
     {
+        // Keep the cell's angular address, with the floor at the actual foot height.
+        if (BodyFoot)
+        {
+            Anchor += Up * FVector::DotProduct(*BodyFoot - Anchor, Up);
+        }
         const FVector Radius = FVector::VectorPlaneProject(BodyAim - Anchor, Up);
         if (Radius.IsNearlyZero())
         {
@@ -108,15 +113,17 @@ bool FArchitectSurveyGuide::Overlaps(const FArchitectSurveyGuide& Other) const
         && FVector::CrossProduct(Normal, Other.Normal).Size() * FMath::Max(Radius, OtherRadius) <= OverlapCm;
 }
 
-void FArchitectSurveySession::SetAiming(bool bAim, const FArchitectCell& FootCell)
+void FArchitectSurveySession::SetAiming(bool bAim, const FArchitectCell& FootCell, TOptional<FVector> BodyFoot)
 {
     if (bAim && !AimAnchor)
     {
         AimAnchor = FootCell;
+        AimFoot = BodyFoot;
     }
     else if (!bAim)
     {
         AimAnchor.Reset();
+        AimFoot.Reset();
     }
 }
 
@@ -129,9 +136,10 @@ void FArchitectSurveySession::SelectShape(FVector2D Stick)
     }
 }
 
-void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim)
+void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim, TOptional<FVector> BodyFoot)
 {
-    Preview = FArchitectSurveyGuide::FromAim(Shape, AimAnchor ? *AimAnchor : FootCell, BodyAim, CircleTiltDegrees);
+    Preview = FArchitectSurveyGuide::FromAim(Shape, AimAnchor ? *AimAnchor : FootCell, BodyAim,
+        CircleTiltDegrees, AimAnchor ? AimFoot : BodyFoot);
 }
 
 void FArchitectSurveySession::CancelSquare(bool bDown)
@@ -230,7 +238,9 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
             const double DistanceSquared = FVector::DistSquared(Point, BodySurfacePoint);
             if (DistanceSquared < BestDistanceSquared)
             {
-                Best = FArchitectSurveyCircleSnap{Point, Set.Id};
+                Best = FArchitectSurveyCircleSnap{Point, {Set.Id,
+                    Guide.Anchor - Guide.Normal * FArchitectCircleGrid::BaseBelowGuideCm,
+                    Guide.Normal, (Guide.Edge - Guide.Anchor).GetSafeNormal(), Radius}};
                 BestDistanceSquared = DistanceSquared;
             }
         }

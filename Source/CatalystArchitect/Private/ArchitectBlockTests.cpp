@@ -2,9 +2,11 @@
 #include "ArchitectBlockWorld.h"
 
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Actor.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "ProceduralMeshComponent.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectBlocksTest, "Catalyst.Architect.Blocks.StockPlacement",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -56,6 +58,110 @@ bool FArchitectBlocksTest::RunTest(const FString&)
         Blocks->Reserve(*Planet, FTransform::Identity, Upper, TEXT("GraniteBlock"), Granite));
     Blocks->Finish(Granite, true);
     TestTrue(TEXT("Confirmed granite occupies the cell above"), Blocks->IsOccupied(*Planet, Upper));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectCircleBricksTest, "Catalyst.Architect.Blocks.CircleCourses",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectCircleBricksTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Blocks = World->GetSubsystem<UArchitectBlockWorld>();
+    const FTransform Frame = FTransform::Identity;
+    const auto Cell = FArchitectCell::At(FVector(100050., 1., 1.));
+    const FVector Axis = Cell.Center().GetSafeNormal();
+    const FVector Ray = FVector::VectorPlaneProject(FVector::RightVector, Axis).GetSafeNormal();
+    const FVector Across = FVector::CrossProduct(Axis, Ray);
+    const FArchitectCircleGrid Grid{FGuid::NewGuid(), Cell.Center() - Axis * 60. - Ray * 325. - Across * 20.,
+        Axis, Ray, 310.};
+    const auto First = Grid.At(Grid.Point(310., .02));
+    TestTrue(TEXT("The guide is centred on a one-metre course"), Grid.Radius(First.Ring) == 260.
+        && Grid.Radius(First.Ring + 1) == 360.);
+    TestEqual(TEXT("The next course subdivides into two across this boundary"),
+        Grid.Sectors(First.Ring + 1), 2 * Grid.Sectors(First.Ring));
+    TestTrue(TEXT("The last and first sectors share exactly the same vertices"),
+        Grid.Point(360., 1., 100.) == Grid.Point(360., 0., 100.));
+    for (int32 Child = 0; Child < 2; ++Child)
+    {
+        const double Turn = (First.Sector + (.25 + Child * .5)) / Grid.Sectors(First.Ring);
+        const FVector Normal = (Grid.Point(360., Turn) - Grid.Origin).GetSafeNormal();
+        const auto Outer = Grid.AcrossSide(First, Grid.Point(360., Turn, 80.), Normal);
+        const auto Inner = Grid.AcrossSide(First, Grid.Point(260., Turn, 80.), -Normal);
+        TestTrue(TEXT("Aim at distinct halves of the split face to select each child"),
+            Outer && Outer->Ring == First.Ring + 1 && Outer->Sector == 2 * First.Sector + Child);
+        TestTrue(TEXT("Aim inward to select the previous course"), Inner && Inner->Ring == First.Ring - 1);
+    }
+
+    const auto ReserveWedge = [&](AActor& Planet, FName Material, const FGuid& Request)
+    {
+        return Blocks->Reserve(Planet, Frame, FArchitectBlockTarget{{}, FArchitectCircleTarget{Grid, First}},
+            Material, Request);
+    };
+    const auto Placed = [&](const AActor* Planet, FName Tag) -> AActor*
+    {
+        for (TActorIterator<AActor> It(World); It; ++It)
+        {
+            if (It->GetOwner() == Planet && It->ActorHasTag(Tag))
+            {
+                return *It;
+            }
+        }
+        return nullptr;
+    };
+    const auto Volume = [](const AActor& Actor)
+    {
+        const FProcMeshSection* Mesh = CastChecked<UProceduralMeshComponent>(Actor.GetRootComponent())->GetProcMeshSection(0);
+        double VolumeCm3 = 0.;
+        for (int32 I = 0; I < Mesh->ProcIndexBuffer.Num(); I += 3)
+        {
+            const FVector& A = Mesh->ProcVertexBuffer[Mesh->ProcIndexBuffer[I]].Position;
+            const FVector& B = Mesh->ProcVertexBuffer[Mesh->ProcIndexBuffer[I + 1]].Position;
+            const FVector& C = Mesh->ProcVertexBuffer[Mesh->ProcIndexBuffer[I + 2]].Position;
+            VolumeCm3 += FVector::DotProduct(A, FVector::CrossProduct(C, B)) / 6.;
+        }
+        return VolumeCm3;
+    };
+    const FName Sand(TEXT("SandstoneBlock"));
+    const FName Granite(TEXT("GraniteBlock"));
+    const FName CircleTag(TEXT("CatalystArchitectCircleBrick"));
+    const FName PlanetTag(TEXT("CatalystArchitectPlanetBrick"));
+    const FName FittedTag(TEXT("CatalystArchitectFittedBrick"));
+
+    for (bool bWallFirst : {true, false})
+    {
+        auto* Planet = World->SpawnActor<AActor>();
+        const FGuid FirstDebit = FGuid::NewGuid();
+        const FGuid SecondDebit = FGuid::NewGuid();
+        const auto PlaceFirst = bWallFirst ? Blocks->Reserve(*Planet, Frame, Cell, Granite, FirstDebit)
+            : ReserveWedge(*Planet, Sand, FirstDebit);
+        if (!TestTrue(TEXT("First debit reserves the uncut brick"), PlaceFirst))
+        {
+            return false;
+        }
+        Blocks->Finish(FirstDebit, true);
+        const AActor* Existing = Placed(Planet, bWallFirst ? PlanetTag : CircleTag);
+        if (!TestNotNull(TEXT("Initial brick is confirmed"), Existing))
+        {
+            return false;
+        }
+        const double Before = Volume(*Existing);
+        const auto PlaceSecond = bWallFirst ? ReserveWedge(*Planet, Sand, SecondDebit)
+            : Blocks->Reserve(*Planet, Frame, Cell, Granite, SecondDebit);
+        if (!TestTrue(TEXT("An intersecting brick on the other grid gets a fitted reservation"), PlaceSecond))
+        {
+            return false;
+        }
+        Blocks->Finish(SecondDebit, true);
+        const AActor* Fitted = Placed(Planet, FittedTag);
+        if (!TestNotNull(TEXT("A closed cut was committed"), Fitted))
+        {
+            return false;
+        }
+        TestTrue(TEXT("The fitted brick retains positive volume"), Volume(*Fitted) > 1.);
+        TestEqual(TEXT("The already placed brick keeps its exact shape"), Volume(*Existing), Before);
+        TestFalse(TEXT("The circle address cannot be debited twice"), ReserveWedge(*Planet, Sand, FGuid::NewGuid()));
+    }
     return true;
 }
 #endif

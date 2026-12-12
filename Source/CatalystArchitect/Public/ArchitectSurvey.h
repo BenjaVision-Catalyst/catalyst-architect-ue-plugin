@@ -19,7 +19,8 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     FVector Normal;
 
     static TOptional<FArchitectSurveyGuide> FromAim(EArchitectSurveyShape Shape,
-        const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees);
+        const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees,
+        TOptional<FVector> BodyFoot = {});
 
     FVector TracePoint(double Fraction) const;
     FVector GlowDirection(const FVector& TracePoint) const;
@@ -44,7 +45,7 @@ struct CATALYSTARCHITECT_API FArchitectSurveyProjection
 struct FArchitectSurveyCircleSnap
 {
     FVector Point;
-    FGuid GuideId;
+    FArchitectCircleGrid Grid;
 };
 
 enum class EArchitectSurveyEdit : uint8
@@ -59,9 +60,9 @@ enum class EArchitectSurveyEdit : uint8
 class CATALYSTARCHITECT_API FArchitectSurveySession
 {
 public:
-    void SetAiming(bool bAim, const FArchitectCell& FootCell);
+    void SetAiming(bool bAim, const FArchitectCell& FootCell, TOptional<FVector> BodyFoot = {});
     void SelectShape(FVector2D Stick);
-    void UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim);
+    void UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim, TOptional<FVector> BodyFoot = {});
     void SetCircleTilt(double TiltDegrees) { CircleTiltDegrees = TiltDegrees; }
     EArchitectSurveyEdit UpdateSquare(bool bDown, double Now, const FGuid& PointedGuideId = {});
     void CancelSquare(bool bDown);
@@ -84,6 +85,7 @@ private:
     EArchitectSurveyShape Shape = EArchitectSurveyShape::SinglePlane;
     double CircleTiltDegrees = 0.;
     TOptional<FArchitectCell> AimAnchor;
+    TOptional<FVector> AimFoot;
     TOptional<FArchitectSurveyGuide> Preview;
     TOptional<double> SquareStarted;
     TOptional<FArchitectSurveyGuide> SquareGuide;

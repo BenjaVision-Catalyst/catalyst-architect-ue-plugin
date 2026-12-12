@@ -266,7 +266,7 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     TestEqual(TEXT("The level circle mounts"), Survey.Deploy(Mount, FTransform::Identity), 1);
     const auto Snap = Survey.SnapToMountedCircle(Hit);
     TestTrue(TEXT("Near terrain snaps to the actual trace and keeps its guide identity"),
-        Snap && Snap->Point.Equals(Rim) && Snap->GuideId == Draft.Id);
+        Snap && Snap->Point.Equals(Rim) && Snap->Grid.Id == Draft.Id);
     TestFalse(TEXT("Away from the ring ordinary placement still applies"),
         Survey.SnapToMountedCircle(Rim + Outward * 60.).IsSet());
     TestFalse(TEXT("A different floor cannot snap"), Survey.SnapToMountedCircle(Rim - Draft.Guide.Normal * 110.).IsSet());

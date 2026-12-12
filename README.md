@@ -30,7 +30,24 @@ The circle guide's haze extends along its cylinder axis. Point at a saved
 trace to temporarily use it as the cursor. The trace pulses between laser blue
 and cursor white. Looking away restores the selected plane or circle preview.
 
-To build a ground ring, mount a level circle, stow the projector and equip
-blocks. Aim at terrain near the trace. The circle pulses when the reticle
-snaps to it. Press or hold the equipped hand's trigger and work around the
-circle to place grid blocks one at a time.
+## Circle brick playtest
+
+Build a planet-grid wall first, or start on clear ground. Mount a level
+circle, stow the projector, and equip sandstone or granite. Aim at the ground
+near the blue trace and place the first course with the usual hand trigger.
+Point at the inner or outer face of a brick to place a concentric course. The
+green outline shows the shape ready to place, including any cut against the
+wall. Across a subdivision, aim at either half of the face to select its
+corresponding brick.
+
+The guide freezes the centre, axis, angular seam and radius. Each course is
+one metre wide and shares its curved boundary samples with the adjacent
+course. Sector counts double outward as their width reaches the subdivision
+threshold. The innermost course is a single cap. Placed bricks carry their
+circle grid even if the projector guide is cleared.
+
+In standalone play, cross-grid fitting subtracts nearby committed brick
+geometry from the proposed piece before its inventory debit. A fully
+obstructed slot or a cut without a single closed solid rejects placement.
+Gameplay collision uses the fitted mesh. This review covers level circles
+in one axial layer, and the construction remains local to the play session.
