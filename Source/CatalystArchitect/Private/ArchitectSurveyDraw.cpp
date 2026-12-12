@@ -5,15 +5,12 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GlobalRenderResources.h"
 #include "Materials/MaterialInterface.h"
 #include "ProceduralMeshComponent.h"
 
 namespace
 {
-const FLinearColor Laser(.2f, .85f, 1.f);
-
-const FLinearColor SetBlue(.025f, .16f, .72f);
-const FLinearColor SetFlash(.7f, .96f, 1.f);
 constexpr double FlashPauseSeconds = .035;
 constexpr double FlashSeconds = .36;
 constexpr double PulseSeconds = 2.4;
@@ -46,12 +43,27 @@ bool IsVisibleSegment(const FVector& A, const FVector& B)
     return A.Z > 0. && B.Z > 0.;
 }
 
-void DrawTraceSegment(UCanvas& Canvas, const FVector& A, const FVector& B, FLinearColor Color)
+void AddTraceSegment(TArray<FCanvasUVTri>& Triangles, const FVector& A, const FVector& B, FLinearColor Color)
 {
-    if (IsVisibleSegment(A, B))
+    const FVector2D Start(A);
+    const FVector2D End(B);
+    const FVector2D Direction = (End - Start).GetSafeNormal();
+    if (!IsVisibleSegment(A, B) || Direction.IsNearlyZero())
     {
-        Canvas.K2_DrawLine(FVector2D(A), FVector2D(B), 1.f, Color);
+        return;
     }
+    // Canvas lines force full opacity. A one-pixel strip preserves the palette alpha.
+    const FVector2D Offset(-Direction.Y * .5, Direction.X * .5);
+    auto& First = Triangles.AddDefaulted_GetRef();
+    First.V0_Pos = Start - Offset;
+    First.V1_Pos = End - Offset;
+    First.V2_Pos = End + Offset;
+    First.V0_Color = First.V1_Color = First.V2_Color = Color;
+    auto& Second = Triangles.AddDefaulted_GetRef();
+    Second.V0_Pos = Start - Offset;
+    Second.V1_Pos = End + Offset;
+    Second.V2_Pos = Start + Offset;
+    Second.V0_Color = Second.V1_Color = Second.V2_Color = Color;
 }
 
 void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSurveyGuide& Guide,
@@ -63,10 +75,13 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
         return;
     }
     const double GlowCm = GlowScale * 18.;
-    const FLinearColor NearColor = Color.CopyWithNewOpacity(Opacity);
+    const FLinearColor NearColor = Color.CopyWithNewOpacity(Opacity * Color.A);
     const FLinearColor ClearColor = Color.CopyWithNewOpacity(0.f);
     const FVector Mount = MountPoint ? Project(*MountPoint) : FVector::ZeroVector;
     const int32 Segments = Guide.TraceSegments();
+    FCanvasTriangleItem Trace(FVector2D::ZeroVector, FVector2D::ZeroVector, FVector2D::ZeroVector, GWhiteTexture);
+    Trace.BlendMode = SE_BLEND_Translucent;
+    Trace.TriangleList.Reset(2 * Segments);
 
     FVector Previous;
     FVector PreviousScreen;
@@ -89,7 +104,7 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
                 }
                 if (MountPoint)
                 {
-                    AddTriangle(Haze, Mount, Previous, Centre, Color.CopyWithNewOpacity(.04f), ClearColor, ClearColor);
+                    AddTriangle(Haze, Mount, Previous, Centre, Color.CopyWithNewOpacity(.04f * Color.A), ClearColor, ClearColor);
                 }
             }
             PreviousEdges[0] = Edges[0];
@@ -97,10 +112,14 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
         }
         if (Index > 0)
         {
-            DrawTraceSegment(Canvas, PreviousScreen, Screen, Color);
+            AddTraceSegment(Trace.TriangleList, PreviousScreen, Screen, Color);
         }
         Previous = Centre;
         PreviousScreen = Screen;
+    }
+    if (!Trace.TriangleList.IsEmpty())
+    {
+        Canvas.DrawItem(Trace);
     }
 }
 }
@@ -155,26 +174,27 @@ const FArchitectSurveySetGuide* ArchitectSurveyDraw::PickGuide(const FArchitectS
 }
 
 void ArchitectSurveyDraw::Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Survey,
-    TFunctionRef<FVector(const FVector&)> Project)
+    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color)
 {
-    Guide(Canvas, Haze, Survey, Project, Laser, .17f, 1., nullptr);
+    Guide(Canvas, Haze, Survey, Project, Color, .17f, 1., nullptr);
 }
 
 void ArchitectSurveyDraw::SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveySetGuide& Survey,
-    TFunctionRef<FVector(const FVector&)> Project, double Now, bool bCursorAligned, const FVector* MountPoint)
+    TFunctionRef<FVector(const FVector&)> Project, const FColors& Colors, double Now, bool bCursorAligned,
+    const FVector* MountPoint)
 {
     const double Elapsed = Now - Survey.SetAtSeconds;
     if (Elapsed < FlashSeconds)
     {
         const double Flash = 1. - FMath::SmoothStep(FlashPauseSeconds, FlashSeconds, Elapsed);
-        const FLinearColor Color = FMath::Lerp(SetBlue, SetFlash, Flash);
+        const FLinearColor Color = FMath::Lerp(Colors.Laser, Colors.Cursor.CopyWithNewOpacity(1.f), Flash);
         Guide(Canvas, Haze, Survey.Guide, Project, Color,
             FMath::Lerp(.12f, .68f, Flash), FMath::Lerp(1., 2.6, Flash), MountPoint);
         return;
     }
     const double Phase = (Elapsed - FlashSeconds) * (2. * UE_DOUBLE_PI / PulseSeconds);
     const double Pulse = bCursorAligned ? .5 - .5 * FMath::Cos(Phase) : 0.;
-    const FLinearColor Color = FMath::Lerp(SetBlue, Laser, Pulse);
+    const FLinearColor Color = FMath::Lerp(Colors.Laser, Colors.Cursor, Pulse);
     Guide(Canvas, Haze, Survey.Guide, Project, Color, FMath::Lerp(.12f, .22f, Pulse), 1., MountPoint);
 }
 
@@ -245,7 +265,8 @@ AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haz
     return Actor;
 }
 
-void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey)
+void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey,
+    FLinearColor Laser)
 {
     if (!Survey.IsAiming() || !GEngine || !GEngine->GetSmallFont())
     {

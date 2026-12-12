@@ -6,6 +6,6 @@ public class CatalystArchitect : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine" });
-        PrivateDependencyModuleNames.Add("ProceduralMeshComponent");
+        PrivateDependencyModuleNames.AddRange(new[] { "ProceduralMeshComponent", "RenderCore" });
     }
 }

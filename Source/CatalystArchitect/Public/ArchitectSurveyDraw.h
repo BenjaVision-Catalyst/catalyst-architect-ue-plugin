@@ -14,16 +14,24 @@ struct FHaze
     TArray<FLinearColor> Colors;
 };
 
+struct FColors
+{
+    FLinearColor Cursor;
+    FLinearColor Laser;
+};
+
 /** ToScreen projects a guide point, with positive reversed depth for points in front of the camera. */
 CATALYSTARCHITECT_API const FArchitectSurveySetGuide* PickGuide(const FArchitectSurveySession& Survey,
     TFunctionRef<FVector(const FVector&)> ToScreen, FVector2D Reticle, double RadiusPixels);
 
 /** Project converts a body-fixed point to rendered world space. */
 CATALYSTARCHITECT_API void Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Guide,
-    TFunctionRef<FVector(const FVector&)> Project);
+    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color);
 CATALYSTARCHITECT_API void SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveySetGuide& Guide,
-    TFunctionRef<FVector(const FVector&)> Project, double Now, bool bCursorAligned, const FVector* MountPoint = nullptr);
+    TFunctionRef<FVector(const FVector&)> Project, const FColors& Colors, double Now, bool bCursorAligned,
+    const FVector* MountPoint = nullptr);
 CATALYSTARCHITECT_API AActor* UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haze);
 
-CATALYSTARCHITECT_API void Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey);
+CATALYSTARCHITECT_API void Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey,
+    FLinearColor Laser);
 }
