@@ -17,7 +17,6 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     FVector Anchor;
     FVector Edge;
     FVector Normal;
-    FVector StandPoint;
 
     static TOptional<FArchitectSurveyGuide> FromAim(EArchitectSurveyShape Shape,
         const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees);
@@ -32,6 +31,7 @@ struct CATALYSTARCHITECT_API FArchitectSurveySetGuide
 {
     FArchitectSurveyGuide Guide;
     double SetAtSeconds;
+    FGuid Id;
 };
 
 struct CATALYSTARCHITECT_API FArchitectSurveyProjection
@@ -53,11 +53,11 @@ enum class EArchitectSurveyEdit : uint8
 class CATALYSTARCHITECT_API FArchitectSurveySession
 {
 public:
-    void SetAiming(bool bAim, const FArchitectCell& FootCell, TOptional<FVector> FootPosition = {});
+    void SetAiming(bool bAim, const FArchitectCell& FootCell);
     void SelectShape(FVector2D Stick);
-    void UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim, TOptional<FVector> FootPosition = {});
+    void UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim);
     void SetCircleTilt(double TiltDegrees) { CircleTiltDegrees = TiltDegrees; }
-    EArchitectSurveyEdit UpdateSquare(bool bDown, double Now);
+    EArchitectSurveyEdit UpdateSquare(bool bDown, double Now, const FGuid& PointedGuideId = {});
     void CancelSquare(bool bDown);
     int32 Deploy(const FHitResult& Mount, const FTransform& PlanetFrame);
     TOptional<double> GetClearHoldProgress(double Now) const;
@@ -68,18 +68,18 @@ public:
     TConstArrayView<FArchitectSurveySetGuide> GetLockedGuides() const { return Locked; }
     TConstArrayView<FArchitectSurveyProjection> GetProjections() const { return Projections; }
     bool HasGuides() const { return !Locked.IsEmpty() || !Projections.IsEmpty(); }
-    const FArchitectSurveySetGuide* GetAlignedGuide() const;
+    bool CanSetPreview() const;
 
 private:
-    bool RemoveMatchingGuide(const FArchitectSurveyGuide& Guide);
+    bool RemoveGuide(const FGuid& Id);
 
     EArchitectSurveyShape Shape = EArchitectSurveyShape::SinglePlane;
     double CircleTiltDegrees = 0.;
     TOptional<FArchitectCell> AimAnchor;
-    TOptional<FVector> AimFootPosition;
     TOptional<FArchitectSurveyGuide> Preview;
     TOptional<double> SquareStarted;
     TOptional<FArchitectSurveyGuide> SquareGuide;
+    FGuid SquareTargetId;
     bool bSquareDown = false;
     TArray<FArchitectSurveySetGuide> Locked;
     TArray<FArchitectSurveyProjection> Projections;

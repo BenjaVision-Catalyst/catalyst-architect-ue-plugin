@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "ArchitectSurvey.h"
+#include "ArchitectSurveyDraw.h"
 
 #include "Engine/HitResult.h"
 #include "Misc/AutomationTest.h"
@@ -8,6 +9,8 @@
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyTest, "Catalyst.Architect.Survey.PlaneAndCircle",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyEditTest, "Catalyst.Architect.Survey.ToggleAndClear",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyReticleTest, "Catalyst.Architect.Survey.ReticleSelection",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FArchitectSurveyTest::RunTest(const FString&)
@@ -34,16 +37,17 @@ bool FArchitectSurveyTest::RunTest(const FString&)
         Plane.GlowDirection(Plane.Anchor).Equals(AnchorUp)
         && FMath::IsNearlyZero(FVector::DotProduct(Plane.Normal, AnchorUp)));
     Survey.UpdateSquare(true, 0.);
-    TestTrue(TEXT("Square sets a guide with aim released"), Survey.UpdateSquare(false, .1) == EArchitectSurveyEdit::Added);
-    Survey.UpdateSquare(true, .2);
+    if (!TestTrue(TEXT("Square sets a guide with aim released"), Survey.UpdateSquare(false, .1) == EArchitectSurveyEdit::Added))
+    {
+        return false;
+    }
+    Survey.UpdateSquare(true, .2, Survey.GetLockedGuides()[0].Id);
     TestTrue(TEXT("Square also removes the match with aim released"),
         Survey.UpdateSquare(false, .3) == EArchitectSurveyEdit::Removed);
 
-    const FVector StandPoint(100071., 105., 113.);
-    Survey.SetAiming(true, Foot, StandPoint);
-    Survey.UpdatePreview(OtherFoot, Target, StandPoint + FVector(0., 300., 0.));
+    Survey.SetAiming(true, Foot);
+    Survey.UpdatePreview(OtherFoot, Target);
     TestTrue(TEXT("Aim freezes the foot anchor"), Survey.GetPreview()->Anchor.Equals(Plane.Anchor));
-    TestTrue(TEXT("The marker records where the player stood"), Survey.GetPreview()->StandPoint.Equals(StandPoint));
     Survey.UpdateSquare(true, 1.);
     TestTrue(TEXT("Square adds the plane"), Survey.UpdateSquare(false, 1.1) == EArchitectSurveyEdit::Added);
     Survey.SelectShape(FVector2D(.2, 0.));
@@ -101,7 +105,6 @@ bool FArchitectSurveyTest::RunTest(const FString&)
     }
     const auto& Shot = Survey.GetProjections()[0];
     TestTrue(TEXT("A separate mount does not shift either guide"), Shot.Guides[0].Guide.Anchor.Equals(Plane.Anchor)
-        && Shot.Guides[0].Guide.StandPoint.Equals(StandPoint)
         && Shot.Guides[1].Guide.Edge.Equals(Circle.Edge)
         && Frame.TransformPosition(Shot.MountPoint).Equals(Mount.ImpactPoint));
     TestTrue(TEXT("Only a successful shot clears the set"), Survey.GetLockedGuides().IsEmpty());
@@ -122,9 +125,9 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
         return false;
     }
     const auto Circle = *Survey.GetPreview();
-    const auto Tap = [&](double At)
+    const auto Tap = [&](double At, const FGuid& Pointed = FGuid())
     {
-        Survey.UpdateSquare(true, At);
+        Survey.UpdateSquare(true, At, Pointed);
         return Survey.UpdateSquare(false, At + .1);
     };
     TestTrue(TEXT("First tap sets the circle"), Tap(1.) == EArchitectSurveyEdit::Added);
@@ -135,21 +138,26 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
     TestEqual(TEXT("Flash starts when the tap commits"), Survey.GetLockedGuides()[0].SetAtSeconds, 1.1);
     const auto OtherRim = Circle.TracePoint(.25);
     Survey.UpdatePreview(Foot, OtherRim);
-    TestNotNull(TEXT("A different seam on the same circle still matches"), Survey.GetAlignedGuide());
-    TestTrue(TEXT("A second tap toggles the matching guide off"), Tap(2.) == EArchitectSurveyEdit::Removed);
+    TestFalse(TEXT("A different seam on the same circle cannot create a duplicate"), Survey.CanSetPreview());
+    const FGuid LockedId = Survey.GetLockedGuides()[0].Id;
+    TestTrue(TEXT("A tap removes the pointed-to guide"), Tap(2., LockedId) == EArchitectSurveyEdit::Removed);
 
     Tap(3.);
     FHitResult Mount;
     Mount.bBlockingHit = true;
     Mount.ImpactPoint = OtherRim;
     Mount.ImpactNormal = Circle.Normal;
-    Survey.Deploy(Mount, FTransform::Identity);
-    TestTrue(TEXT("A tap also removes a mounted match"), Tap(4.) == EArchitectSurveyEdit::Removed);
+    if (!TestEqual(TEXT("The circle can be mounted"), Survey.Deploy(Mount, FTransform::Identity), 1))
+    {
+        return false;
+    }
+    const FGuid MountedId = Survey.GetProjections()[0].Guides[0].Id;
+    TestTrue(TEXT("A tap also removes a pointed-to mounted guide"), Tap(4., MountedId) == EArchitectSurveyEdit::Removed);
     TestTrue(TEXT("An empty mount disappears"), Survey.GetProjections().IsEmpty());
     Tap(5.);
     Survey.Deploy(Mount, FTransform::Identity);
     Survey.UpdatePreview(Foot, OtherPoint);
-    TestNull(TEXT("A different radius leaves the earlier guide alone"), Survey.GetAlignedGuide());
+    TestTrue(TEXT("A different radius can still be set"), Survey.CanSetPreview());
     Tap(6.);
     Survey.UpdatePreview(Foot, FVector::ZeroVector);
     Survey.SetAiming(false, Foot);
@@ -178,6 +186,53 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
     TestTrue(TEXT("Progress survives releasing aim"), Survey.GetClearHoldProgress(14.).Get(0.) == .5);
     Survey.CancelSquare(true);
     TestTrue(TEXT("Stowing cancels the pending gesture"), Survey.UpdateSquare(false, 15.2) == EArchitectSurveyEdit::None
+        && Survey.GetLockedGuides().Num() == 1);
+    return true;
+}
+
+bool FArchitectSurveyReticleTest::RunTest(const FString&)
+{
+    const FArchitectCell Foot = FArchitectCell::At(FVector(100050., 100., 110.));
+    const FVector Target(100050., 2200., 110.);
+    FArchitectSurveySession Survey;
+    Survey.SetAiming(true, Foot);
+    Survey.UpdatePreview(Foot, Target);
+    Survey.UpdateSquare(true, 1.);
+    Survey.UpdateSquare(false, 1.1);
+    FHitResult Mount;
+    Mount.bBlockingHit = true;
+    Mount.ImpactPoint = Target;
+    Mount.ImpactNormal = FVector::ForwardVector;
+    if (!TestEqual(TEXT("The plane is mounted"), Survey.Deploy(Mount, FTransform::Identity), 1))
+    {
+        return false;
+    }
+    const auto& Plane = Survey.GetProjections()[0].Guides[0];
+    Survey.SelectShape({1., 0.});
+    const FVector Along = FVector::VectorPlaneProject(Target - Plane.Guide.Anchor, Plane.Guide.Anchor.GetSafeNormal()).GetSafeNormal();
+    Survey.UpdatePreview(Foot, Plane.Guide.Anchor + Along * 400.);
+    Survey.UpdateSquare(true, 2.);
+    Survey.UpdateSquare(false, 2.1);
+    if (!TestEqual(TEXT("A different shape stays in the draft"), Survey.GetLockedGuides().Num(), 1))
+    {
+        return false;
+    }
+    const auto& Circle = Survey.GetLockedGuides()[0];
+    const auto ToScreen = [](const FVector& Point) { return FVector(Point.Y, Point.Z, 1.); };
+    const FVector2D PlanePoint(ToScreen(Plane.Guide.TracePoint(.75)));
+    const FVector2D CirclePoint(ToScreen(Circle.Guide.TracePoint(.25)));
+    TestTrue(TEXT("The reticle selects a mounted stroke from any current shape"),
+        ArchitectSurveyDraw::PickGuide(Survey, ToScreen, PlanePoint + FVector2D(0., 5.), 12.) == &Plane);
+    TestTrue(TEXT("Draft guides are also selectable"), ArchitectSurveyDraw::PickGuide(Survey, ToScreen, CirclePoint, 12.) == &Circle);
+    TestNull(TEXT("Looking away leaves the cursor selection alone"),
+        ArchitectSurveyDraw::PickGuide(Survey, ToScreen, FVector2D(-10000., -10000.), 12.));
+    TestTrue(TEXT("Picking never changes the selected shape"), Survey.GetShape() == EArchitectSurveyShape::Circle);
+    TestNull(TEXT("A stroke behind the camera cannot be pointed to"),
+        ArchitectSurveyDraw::PickGuide(Survey, [](const FVector& Point) { return FVector(Point.Y, Point.Z, 0.); }, PlanePoint, 12.));
+    Survey.UpdatePreview(Foot, FVector::ZeroVector);
+    Survey.UpdateSquare(true, 3., Plane.Id);
+    TestTrue(TEXT("Square removes the guide that was pointed to at press even after looking away"),
+        Survey.UpdateSquare(false, 3.1, Circle.Id) == EArchitectSurveyEdit::Removed && Survey.GetProjections().IsEmpty()
         && Survey.GetLockedGuides().Num() == 1);
     return true;
 }

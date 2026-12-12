@@ -14,6 +14,10 @@ struct FHaze
     TArray<FLinearColor> Colors;
 };
 
+/** ToScreen projects a guide point, with positive reversed depth for points in front of the camera. */
+CATALYSTARCHITECT_API const FArchitectSurveySetGuide* PickGuide(const FArchitectSurveySession& Survey,
+    TFunctionRef<FVector(const FVector&)> ToScreen, FVector2D Reticle, double RadiusPixels);
+
 /** Project converts a body-fixed point to rendered world space. */
 CATALYSTARCHITECT_API void Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Guide,
     TFunctionRef<FVector(const FVector&)> Project);

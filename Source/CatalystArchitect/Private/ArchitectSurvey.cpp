@@ -9,9 +9,9 @@ constexpr double StickDeadZone = .45;
 constexpr double OverlapCm = 5.;
 constexpr double ClearHoldSeconds = 2.;
 
-int32 FindMatchingGuide(TConstArrayView<FArchitectSurveySetGuide> Guides, const FArchitectSurveyGuide& Guide)
+bool HasMatchingGuide(TConstArrayView<FArchitectSurveySetGuide> Guides, const FArchitectSurveyGuide& Guide)
 {
-    return Guides.IndexOfByPredicate([&](const FArchitectSurveySetGuide& Set) { return Set.Guide.Overlaps(Guide); });
+    return Guides.ContainsByPredicate([&](const FArchitectSurveySetGuide& Set) { return Set.Guide.Overlaps(Guide); });
 }
 
 FVector CellTop(const FArchitectCell& Cell)
@@ -41,7 +41,7 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
         const FVector TiltAxis = FVector::CrossProduct(Up, Radius).GetSafeNormal();
         // Positive tilt drops the rim on the side the player is aiming toward.
         const FQuat Tilt(TiltAxis, FMath::DegreesToRadians(CircleTiltDegrees));
-        return FArchitectSurveyGuide{Shape, Anchor, Anchor + Tilt.RotateVector(Radius), Tilt.RotateVector(Up), Anchor};
+        return FArchitectSurveyGuide{Shape, Anchor, Anchor + Tilt.RotateVector(Radius), Tilt.RotateVector(Up)};
     }
 
     const FVector AimDirection = BodyAim.GetSafeNormal();
@@ -64,7 +64,7 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
     const FVector Edge = CellTop(RowEnd);
     const FVector Normal = FVector::CrossProduct(Up, Edge.GetSafeNormal()).GetSafeNormal();
     return Normal.IsNearlyZero() ? TOptional<FArchitectSurveyGuide>()
-        : TOptional<FArchitectSurveyGuide>(FArchitectSurveyGuide{Shape, Anchor, Edge, Normal, Anchor});
+        : TOptional<FArchitectSurveyGuide>(FArchitectSurveyGuide{Shape, Anchor, Edge, Normal});
 }
 
 FVector FArchitectSurveyGuide::TracePoint(double Fraction) const
@@ -108,17 +108,15 @@ bool FArchitectSurveyGuide::Overlaps(const FArchitectSurveyGuide& Other) const
         && FVector::CrossProduct(Normal, Other.Normal).Size() * FMath::Max(Radius, OtherRadius) <= OverlapCm;
 }
 
-void FArchitectSurveySession::SetAiming(bool bAim, const FArchitectCell& FootCell, TOptional<FVector> FootPosition)
+void FArchitectSurveySession::SetAiming(bool bAim, const FArchitectCell& FootCell)
 {
     if (bAim && !AimAnchor)
     {
         AimAnchor = FootCell;
-        AimFootPosition = FootPosition;
     }
     else if (!bAim)
     {
         AimAnchor.Reset();
-        AimFootPosition.Reset();
     }
 }
 
@@ -131,14 +129,9 @@ void FArchitectSurveySession::SelectShape(FVector2D Stick)
     }
 }
 
-void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim,
-    TOptional<FVector> FootPosition)
+void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim)
 {
     Preview = FArchitectSurveyGuide::FromAim(Shape, AimAnchor ? *AimAnchor : FootCell, BodyAim, CircleTiltDegrees);
-    if (Preview)
-    {
-        Preview->StandPoint = (AimAnchor ? AimFootPosition : FootPosition).Get(Preview->Anchor);
-    }
 }
 
 void FArchitectSurveySession::CancelSquare(bool bDown)
@@ -146,16 +139,21 @@ void FArchitectSurveySession::CancelSquare(bool bDown)
     bSquareDown = bDown;
     SquareStarted.Reset();
     SquareGuide.Reset();
+    SquareTargetId.Invalidate();
 }
 
-EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double Now)
+EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double Now, const FGuid& PointedGuideId)
 {
     const bool bPressed = bDown && !bSquareDown;
     bSquareDown = bDown;
     if (bPressed)
     {
         SquareStarted = Now;
-        SquareGuide = Preview;
+        SquareTargetId = PointedGuideId;
+        if (!SquareTargetId.IsValid() && CanSetPreview())
+        {
+            SquareGuide = Preview;
+        }
     }
     if (!SquareStarted)
     {
@@ -177,16 +175,17 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
         return EArchitectSurveyEdit::None;
     }
     const auto Target = SquareGuide;
+    const FGuid RemovalId = SquareTargetId;
     CancelSquare(false);
+    if (RemovalId.IsValid())
+    {
+        return RemoveGuide(RemovalId) ? EArchitectSurveyEdit::Removed : EArchitectSurveyEdit::None;
+    }
     if (!Target)
     {
         return EArchitectSurveyEdit::None;
     }
-    if (RemoveMatchingGuide(*Target))
-    {
-        return EArchitectSurveyEdit::Removed;
-    }
-    Locked.Add({*Target, Now});
+    Locked.Add({*Target, Now, FGuid::NewGuid()});
     return EArchitectSurveyEdit::Added;
 }
 
@@ -199,29 +198,19 @@ TOptional<double> FArchitectSurveySession::GetClearHoldProgress(double Now) cons
     return {};
 }
 
-const FArchitectSurveySetGuide* FArchitectSurveySession::GetAlignedGuide() const
+bool FArchitectSurveySession::CanSetPreview() const
 {
-    if (!Preview)
-    {
-        return nullptr;
-    }
-    if (const int32 Index = FindMatchingGuide(Locked, *Preview); Index != INDEX_NONE)
-    {
-        return &Locked[Index];
-    }
-    for (const auto& Projection : Projections)
-    {
-        if (const int32 Index = FindMatchingGuide(Projection.Guides, *Preview); Index != INDEX_NONE)
+    return Preview && !HasMatchingGuide(Locked, *Preview)
+        && !Projections.ContainsByPredicate([&](const FArchitectSurveyProjection& Projection)
         {
-            return &Projection.Guides[Index];
-        }
-    }
-    return nullptr;
+            return HasMatchingGuide(Projection.Guides, *Preview);
+        });
 }
 
-bool FArchitectSurveySession::RemoveMatchingGuide(const FArchitectSurveyGuide& Guide)
+bool FArchitectSurveySession::RemoveGuide(const FGuid& Id)
 {
-    const int32 LockedIndex = FindMatchingGuide(Locked, Guide);
+    const auto HasId = [&](const FArchitectSurveySetGuide& Guide) { return Guide.Id == Id; };
+    const int32 LockedIndex = Locked.IndexOfByPredicate(HasId);
     if (LockedIndex != INDEX_NONE)
     {
         Locked.RemoveAt(LockedIndex);
@@ -230,7 +219,7 @@ bool FArchitectSurveySession::RemoveMatchingGuide(const FArchitectSurveyGuide& G
     for (int32 Index = 0; Index < Projections.Num(); ++Index)
     {
         auto& Guides = Projections[Index].Guides;
-        const int32 MountedIndex = FindMatchingGuide(Guides, Guide);
+        const int32 MountedIndex = Guides.IndexOfByPredicate(HasId);
         if (MountedIndex != INDEX_NONE)
         {
             Guides.RemoveAt(MountedIndex);

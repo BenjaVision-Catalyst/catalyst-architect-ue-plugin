@@ -18,14 +18,13 @@ right for Circle. The circle uses the foot cell as its centre and the reticle
 to set the radius. It starts level. The guide also accepts an explicit tilt
 for testing a sloped circle.
 
-Tap Square while equipped to set the guide under the cursor or remove a
-matching guide. The anchor, shape and selected size identify the guide.
-Holding Square for two seconds clears the locked and mounted guides on the
-current planet. A valid mount stores its mounting point separately and
-preserves the guide and its standing position.
+Tap Square while equipped to set the preview or remove the guide under the
+reticle. Holding Square for two seconds clears the locked and mounted guides
+on the current planet. A valid mount stores its mounting point separately
+from the guide.
 
 `ArchitectSurveyDraw` renders the trace over the scene and draws the haze as
 depth-tested world geometry. A newly set guide flashes and eases to deep blue.
-The circle guide's haze extends along its cylinder axis. A small ring marks
-where the player stood when setting a guide. When the cursor matches a set
-guide, the shared trace pulses from deep blue to cursor blue.
+The circle guide's haze extends along its cylinder axis. Point at a saved
+trace to temporarily use it as the cursor. The trace pulses from deep blue
+to cursor blue. Looking away restores the selected plane or circle preview.

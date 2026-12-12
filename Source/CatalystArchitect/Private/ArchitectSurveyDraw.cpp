@@ -17,7 +17,6 @@ const FLinearColor SetFlash(.7f, .96f, 1.f);
 constexpr double FlashPauseSeconds = .035;
 constexpr double FlashSeconds = .36;
 constexpr double PulseSeconds = 2.4;
-constexpr double StandRingRadiusCm = 32.;
 
 void AddTriangle(ArchitectSurveyDraw::FHaze& Haze, const FVector& A, const FVector& B, const FVector& C,
     FLinearColor ColorA, FLinearColor ColorB, FLinearColor ColorC)
@@ -42,31 +41,16 @@ void DrawArc(UCanvas& Canvas, FVector2D Centre, double Radius, double FirstAngle
     }
 }
 
-void DrawTraceSegment(UCanvas& Canvas, const FVector& A, const FVector& B, FLinearColor Color, float Thickness = 1.f)
+bool IsVisibleSegment(const FVector& A, const FVector& B)
 {
-    if (A.Z > 0. && B.Z > 0.)
-    {
-        Canvas.K2_DrawLine(FVector2D(A), FVector2D(B), Thickness, Color);
-    }
+    return A.Z > 0. && B.Z > 0.;
 }
 
-void DrawStandRing(UCanvas& Canvas, const FVector& StandPoint,
-    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color)
+void DrawTraceSegment(UCanvas& Canvas, const FVector& A, const FVector& B, FLinearColor Color)
 {
-    const FVector Up = StandPoint.GetSafeNormal();
-    FVector U, V;
-    Up.FindBestAxisVectors(U, V);
-    const FVector Start = StandPoint + U * StandRingRadiusCm;
-    const FVector First = Canvas.Project(Project(Start), true);
-    FVector Previous = First;
-    constexpr int32 Segments = 32;
-    for (int32 Step = 1; Step <= Segments; ++Step)
+    if (IsVisibleSegment(A, B))
     {
-        const double Angle = Step * (2. * UE_DOUBLE_PI / Segments);
-        const FVector Point = StandPoint + StandRingRadiusCm * (FMath::Cos(Angle) * U + FMath::Sin(Angle) * V);
-        const FVector Screen = Step == Segments ? First : Canvas.Project(Project(Point), true);
-        DrawTraceSegment(Canvas, Previous, Screen, Color, 1.5f);
-        Previous = Screen;
+        Canvas.K2_DrawLine(FVector2D(A), FVector2D(B), 1.f, Color);
     }
 }
 
@@ -121,6 +105,55 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
 }
 }
 
+const FArchitectSurveySetGuide* ArchitectSurveyDraw::PickGuide(const FArchitectSurveySession& Survey,
+    TFunctionRef<FVector(const FVector&)> ToScreen, FVector2D Reticle, double RadiusPixels)
+{
+    const FArchitectSurveySetGuide* Pointed = nullptr;
+    const double RadiusSquared = FMath::Square(RadiusPixels);
+    double BestDistance = RadiusSquared;
+    double BestDepth = 0.;
+    const auto Consider = [&](const FArchitectSurveySetGuide& Set)
+    {
+        const auto& Guide = Set.Guide;
+        const int32 Segments = Guide.TraceSegments();
+        FVector Previous = ToScreen(Guide.TracePoint(0.));
+        for (int32 Step = 1; Step <= Segments; ++Step)
+        {
+            const FVector Screen = ToScreen(Guide.TracePoint(double(Step) / Segments));
+            if (IsVisibleSegment(Previous, Screen))
+            {
+                const FVector2D Start(Previous);
+                const FVector2D Direction = FVector2D(Screen) - Start;
+                const double LengthSquared = Direction.SquaredLength();
+                const double Along = LengthSquared > UE_DOUBLE_SMALL_NUMBER
+                    ? FMath::Clamp(FVector2D::DotProduct(Reticle - Start, Direction) / LengthSquared, 0., 1.) : 0.;
+                const double Distance = FVector2D::DistSquared(Reticle, Start + Direction * Along);
+                const double Depth = FMath::Lerp(Previous.Z, Screen.Z, Along);
+                if (Distance <= RadiusSquared && (!Pointed || Distance < BestDistance
+                    || (FMath::IsNearlyEqual(Distance, BestDistance) && Depth > BestDepth)))
+                {
+                    Pointed = &Set;
+                    BestDistance = Distance;
+                    BestDepth = Depth;
+                }
+            }
+            Previous = Screen;
+        }
+    };
+    for (const auto& Guide : Survey.GetLockedGuides())
+    {
+        Consider(Guide);
+    }
+    for (const auto& Projection : Survey.GetProjections())
+    {
+        for (const auto& Guide : Projection.Guides)
+        {
+            Consider(Guide);
+        }
+    }
+    return Pointed;
+}
+
 void ArchitectSurveyDraw::Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Survey,
     TFunctionRef<FVector(const FVector&)> Project)
 {
@@ -137,14 +170,12 @@ void ArchitectSurveyDraw::SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitec
         const FLinearColor Color = FMath::Lerp(SetBlue, SetFlash, Flash);
         Guide(Canvas, Haze, Survey.Guide, Project, Color,
             FMath::Lerp(.12f, .68f, Flash), FMath::Lerp(1., 2.6, Flash), MountPoint);
-        DrawStandRing(Canvas, Survey.Guide.StandPoint, Project, Color);
         return;
     }
     const double Phase = (Elapsed - FlashSeconds) * (2. * UE_DOUBLE_PI / PulseSeconds);
     const double Pulse = bCursorAligned ? .5 - .5 * FMath::Cos(Phase) : 0.;
     const FLinearColor Color = FMath::Lerp(SetBlue, Laser, Pulse);
     Guide(Canvas, Haze, Survey.Guide, Project, Color, FMath::Lerp(.12f, .22f, Pulse), 1., MountPoint);
-    DrawStandRing(Canvas, Survey.Guide.StandPoint, Project, Color);
 }
 
 AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haze)
