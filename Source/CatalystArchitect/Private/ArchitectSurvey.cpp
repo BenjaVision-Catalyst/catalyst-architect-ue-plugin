@@ -122,7 +122,7 @@ void FArchitectSurveySession::SetAiming(bool bAim, const FArchitectCell& FootCel
     else if (!bAim)
     {
         AimAnchor.Reset();
-        CancelSquare(bSquareDown);
+        bClearArmed = false;
     }
 }
 
@@ -143,6 +143,7 @@ void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, cons
 void FArchitectSurveySession::CancelSquare(bool bDown)
 {
     bSquareDown = bDown;
+    bClearArmed = false;
     SquareStarted.Reset();
     SquareGuide.Reset();
 }
@@ -151,21 +152,17 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
 {
     const bool bPressed = bDown && !bSquareDown;
     bSquareDown = bDown;
-    if (!IsAiming())
-    {
-        CancelSquare(bDown);
-        return EArchitectSurveyEdit::None;
-    }
     if (bPressed)
     {
         SquareStarted = Now;
         SquareGuide = Preview;
+        bClearArmed = IsAiming();
     }
     if (!SquareStarted)
     {
         return EArchitectSurveyEdit::None;
     }
-    if (Now - *SquareStarted >= ClearHoldSeconds)
+    if (bClearArmed && Now - *SquareStarted >= ClearHoldSeconds)
     {
         CancelSquare(bDown);
         Locked.Reset();
@@ -190,13 +187,33 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
     return EArchitectSurveyEdit::Added;
 }
 
-bool FArchitectSurveySession::PreviewOverlapsSetGuide() const
+TOptional<double> FArchitectSurveySession::GetClearHoldProgress(double Now) const
 {
-    return Preview && (FindMatchingGuide(Locked, *Preview) != INDEX_NONE
-        || Projections.ContainsByPredicate([&](const FArchitectSurveyProjection& Projection)
+    if (bClearArmed && SquareStarted)
+    {
+        return FMath::Clamp((Now - *SquareStarted) / ClearHoldSeconds, 0., 1.);
+    }
+    return {};
+}
+
+const FArchitectSurveySetGuide* FArchitectSurveySession::GetAlignedGuide() const
+{
+    if (!Preview)
+    {
+        return nullptr;
+    }
+    if (const int32 Index = FindMatchingGuide(Locked, *Preview); Index != INDEX_NONE)
+    {
+        return &Locked[Index];
+    }
+    for (const auto& Projection : Projections)
+    {
+        if (const int32 Index = FindMatchingGuide(Projection.Guides, *Preview); Index != INDEX_NONE)
         {
-            return FindMatchingGuide(Projection.Guides, *Preview) != INDEX_NONE;
-        }));
+            return &Projection.Guides[Index];
+        }
+    }
+    return nullptr;
 }
 
 bool FArchitectSurveySession::RemoveMatchingGuide(const FArchitectSurveyGuide& Guide)

@@ -18,11 +18,12 @@ right for Circle. The circle uses the foot cell as its centre and the reticle
 to set the radius. It starts level. The guide also accepts an explicit tilt
 for testing a sloped circle.
 
-Tap Square to set the guide under the cursor or remove a coincident guide.
-Holding Square for two seconds clears the locked and mounted guides on the
-current planet. A valid mount keeps its mounting point separate from the guide
+Tap Square while equipped to set the guide under the cursor or remove a
+coincident guide. Holding Square for two seconds while aiming clears the
+locked and mounted guides on the current planet. A valid mount keeps its mounting point separate from the guide
 geometry. The host supplies the aim and mount hits and routes the input events.
 
 `ArchitectSurveyDraw` renders the trace over the scene and draws the haze as
-depth-tested world geometry. The bright blue cursor stays visible over a guide
-while the set guide flashes and eases to deep blue.
+depth-tested world geometry. A newly set guide flashes and eases to deep blue.
+When the cursor aligns with a set guide, the shared trace pulses from deep blue
+to cursor blue.

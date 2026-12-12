@@ -59,13 +59,14 @@ public:
     EArchitectSurveyEdit UpdateSquare(bool bDown, double Now);
     void CancelSquare(bool bDown);
     int32 Deploy(const FHitResult& Mount, const FTransform& PlanetFrame);
+    TOptional<double> GetClearHoldProgress(double Now) const;
 
     bool IsAiming() const { return AimAnchor.IsSet(); }
     EArchitectSurveyShape GetShape() const { return Shape; }
     const TOptional<FArchitectSurveyGuide>& GetPreview() const { return Preview; }
     TConstArrayView<FArchitectSurveySetGuide> GetLockedGuides() const { return Locked; }
     TConstArrayView<FArchitectSurveyProjection> GetProjections() const { return Projections; }
-    bool PreviewOverlapsSetGuide() const;
+    const FArchitectSurveySetGuide* GetAlignedGuide() const;
 
 private:
     bool RemoveMatchingGuide(const FArchitectSurveyGuide& Guide);
@@ -77,6 +78,7 @@ private:
     TOptional<double> SquareStarted;
     TOptional<FArchitectSurveyGuide> SquareGuide;
     bool bSquareDown = false;
+    bool bClearArmed = false;
     TArray<FArchitectSurveySetGuide> Locked;
     TArray<FArchitectSurveyProjection> Projections;
 };

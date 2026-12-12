@@ -13,8 +13,10 @@ namespace
 const FLinearColor Laser(.2f, .85f, 1.f);
 
 const FLinearColor SetBlue(.025f, .16f, .72f);
-const FLinearColor SetFlash(.38f, .83f, 1.f);
-constexpr double FlashSeconds = .65;
+const FLinearColor SetFlash(.7f, .96f, 1.f);
+constexpr double FlashPauseSeconds = .09;
+constexpr double FlashSeconds = .84;
+constexpr double PulseSeconds = 2.4;
 
 void AddTriangle(ArchitectSurveyDraw::FHaze& Haze, const FVector& A, const FVector& B, const FVector& C,
     FLinearColor ColorA, FLinearColor ColorB, FLinearColor ColorC)
@@ -92,18 +94,26 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
 }
 
 void ArchitectSurveyDraw::Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Survey,
-    TFunctionRef<FVector(const FVector&)> Project, bool bCoincident)
+    TFunctionRef<FVector(const FVector&)> Project)
 {
-    Guide(Canvas, Haze, Survey, Project, Laser, bCoincident ? 0.f : .17f, 1., nullptr);
+    Guide(Canvas, Haze, Survey, Project, Laser, .17f, 1., nullptr);
 }
 
 void ArchitectSurveyDraw::SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveySetGuide& Survey,
-    TFunctionRef<FVector(const FVector&)> Project, double Now, const FVector* MountPoint)
+    TFunctionRef<FVector(const FVector&)> Project, double Now, bool bCursorAligned, const FVector* MountPoint)
 {
-    const double Elapsed = FMath::Clamp((Now - Survey.SetAtSeconds) / FlashSeconds, 0., 1.);
-    const double Flash = 1. - FMath::InterpEaseOut(0., 1., Elapsed, 2.0);
-    Guide(Canvas, Haze, Survey.Guide, Project, FMath::Lerp(SetBlue, SetFlash, Flash),
-        FMath::Lerp(.12f, .32f, Flash), FMath::Lerp(1., 1.55, Flash), MountPoint);
+    const double Elapsed = Now - Survey.SetAtSeconds;
+    if (Elapsed < FlashSeconds)
+    {
+        const double Flash = 1. - FMath::SmoothStep(FlashPauseSeconds, FlashSeconds, Elapsed);
+        Guide(Canvas, Haze, Survey.Guide, Project, FMath::Lerp(SetBlue, SetFlash, Flash),
+            FMath::Lerp(.12f, .68f, Flash), FMath::Lerp(1., 2.6, Flash), MountPoint);
+        return;
+    }
+    const double Phase = (Elapsed - FlashSeconds) * (2. * UE_DOUBLE_PI / PulseSeconds);
+    const double Pulse = bCursorAligned ? .5 - .5 * FMath::Cos(Phase) : 0.;
+    Guide(Canvas, Haze, Survey.Guide, Project, FMath::Lerp(SetBlue, Laser, Pulse),
+        FMath::Lerp(.12f, .22f, Pulse), 1., MountPoint);
 }
 
 AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haze)
@@ -212,21 +222,5 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
     {
         WriteLabel(54., bCircle ? NSLOCTEXT("ArchitectSurvey", "Circle", "Circle")
             : NSLOCTEXT("ArchitectSurvey", "Plane", "Single Plane"));
-    }
-    if (Preview)
-    {
-        WriteLabel(72., Survey.PreviewOverlapsSetGuide()
-            ? NSLOCTEXT("ArchitectSurvey", "Remove", "Square Remove")
-            : NSLOCTEXT("ArchitectSurvey", "Add", "Square Add"));
-    }
-    if (!Survey.GetLockedGuides().IsEmpty())
-    {
-        WriteLabel(90., FText::Format(NSLOCTEXT("ArchitectSurvey", "LockCount", "{0} locked · R2 Mount"),
-            FText::AsNumber(Survey.GetLockedGuides().Num())));
-    }
-    if (!Survey.GetLockedGuides().IsEmpty() || !Survey.GetProjections().IsEmpty())
-    {
-        WriteLabel(Survey.GetLockedGuides().IsEmpty() ? 90. : 108.,
-            NSLOCTEXT("ArchitectSurvey", "Clear", "Hold Square 2 s to clear"));
     }
 }

@@ -31,7 +31,10 @@ bool FArchitectSurveyTest::RunTest(const FString&)
         Plane.GlowDirection(Plane.Anchor).Equals(AnchorUp)
         && FMath::IsNearlyZero(FVector::DotProduct(Plane.Normal, AnchorUp)));
     Survey.UpdateSquare(true, 0.);
-    TestTrue(TEXT("A preview can only lock in aim"), Survey.UpdateSquare(false, .1) == EArchitectSurveyEdit::None);
+    TestTrue(TEXT("Square sets a guide with aim released"), Survey.UpdateSquare(false, .1) == EArchitectSurveyEdit::Added);
+    Survey.UpdateSquare(true, .2);
+    TestTrue(TEXT("Square also removes the match with aim released"),
+        Survey.UpdateSquare(false, .3) == EArchitectSurveyEdit::Removed);
 
     Survey.SetAiming(true, Foot);
     Survey.UpdatePreview(OtherFoot, Target);
@@ -115,7 +118,7 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
     TestEqual(TEXT("Flash starts when the tap commits"), Survey.GetLockedGuides()[0].SetAtSeconds, 1.1);
     const auto OtherRim = Circle.TracePoint(.25);
     Survey.UpdatePreview(Foot, OtherRim);
-    TestTrue(TEXT("A different seam on the same circle still matches"), Survey.PreviewOverlapsSetGuide());
+    TestNotNull(TEXT("A different seam on the same circle still matches"), Survey.GetAlignedGuide());
     TestTrue(TEXT("A second tap toggles the matching guide off"), Tap(2.) == EArchitectSurveyEdit::Removed);
 
     Tap(3.);
@@ -129,7 +132,7 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
     Tap(5.);
     Survey.Deploy(Mount, FTransform::Identity);
     Survey.UpdatePreview(Foot, OtherPoint);
-    TestFalse(TEXT("A different radius leaves the earlier guide alone"), Survey.PreviewOverlapsSetGuide());
+    TestNull(TEXT("A different radius leaves the earlier guide alone"), Survey.GetAlignedGuide());
     Tap(6.);
     Survey.UpdatePreview(Foot, FVector::ZeroVector);
     Survey.UpdateSquare(true, 7.);
@@ -142,11 +145,22 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
         Survey.UpdateSquare(true, 9.5) == EArchitectSurveyEdit::None
         && Survey.UpdateSquare(false, 9.6) == EArchitectSurveyEdit::None);
     Survey.UpdatePreview(Foot, Point);
-    Survey.UpdateSquare(true, 10.);
     Survey.SetAiming(false, Foot);
+    Survey.UpdateSquare(true, 10.);
+    TestFalse(TEXT("An unaimed hold has no clear progress"), Survey.GetClearHoldProgress(11.).IsSet());
+    TestTrue(TEXT("A long unaimed press does not clear"), Survey.UpdateSquare(true, 12.1) == EArchitectSurveyEdit::None);
+    TestTrue(TEXT("Releasing it still sets the guide"), Survey.UpdateSquare(false, 12.2) == EArchitectSurveyEdit::Added);
     Survey.SetAiming(true, Foot);
-    TestTrue(TEXT("Leaving aim cancels the pending gesture"), Survey.UpdateSquare(false, 10.25) == EArchitectSurveyEdit::None
-        && Survey.GetLockedGuides().IsEmpty());
+    Survey.UpdateSquare(true, 13.);
+    TestTrue(TEXT("An aimed hold reports clear progress"), Survey.GetClearHoldProgress(14.).Get(0.) == .5);
+    Survey.SetAiming(false, Foot);
+    TestFalse(TEXT("Releasing aim disarms clear"), Survey.GetClearHoldProgress(14.).IsSet());
+    Survey.SetAiming(true, Foot);
+    TestTrue(TEXT("Re-entering aim midway through a hold cannot clear"), Survey.UpdateSquare(true, 15.1) == EArchitectSurveyEdit::None
+        && Survey.GetLockedGuides().Num() == 1);
+    Survey.CancelSquare(true);
+    TestTrue(TEXT("Stowing cancels the pending gesture"), Survey.UpdateSquare(false, 15.2) == EArchitectSurveyEdit::None
+        && Survey.GetLockedGuides().Num() == 1);
     return true;
 }
 

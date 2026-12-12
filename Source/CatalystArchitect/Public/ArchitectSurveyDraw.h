@@ -16,9 +16,9 @@ struct FHaze
 
 /** Project converts a body-fixed point to rendered world space. */
 CATALYSTARCHITECT_API void Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Guide,
-    TFunctionRef<FVector(const FVector&)> Project, bool bCoincident);
+    TFunctionRef<FVector(const FVector&)> Project);
 CATALYSTARCHITECT_API void SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveySetGuide& Guide,
-    TFunctionRef<FVector(const FVector&)> Project, double Now, const FVector* MountPoint = nullptr);
+    TFunctionRef<FVector(const FVector&)> Project, double Now, bool bCursorAligned, const FVector* MountPoint = nullptr);
 CATALYSTARCHITECT_API AActor* UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haze);
 
 CATALYSTARCHITECT_API void Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey);
