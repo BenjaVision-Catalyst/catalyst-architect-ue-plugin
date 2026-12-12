@@ -59,6 +59,7 @@ public:
     static bool IsBlockDefinition(FName Definition);
     bool IsPlacedBlock(const AActor* Actor, const AActor& Planet) const;
     bool IsOccupied(const AActor& Planet, const FArchitectCell& Cell) const;
+    bool HasCourseNeighbor(const AActor& Planet, const FArchitectCircleTarget& Target) const;
     TOptional<FArchitectCircleTarget> CircleOf(const AActor& Planet, const AActor* Block) const;
     bool Prepare(const AActor& Planet, const FTransform& PlanetFrame, const FArchitectBlockTarget& Target);
     TConstArrayView<FArchitectBrickEdge> PreviewEdges() const;

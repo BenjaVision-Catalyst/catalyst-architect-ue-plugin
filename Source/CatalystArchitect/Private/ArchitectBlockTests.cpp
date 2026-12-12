@@ -139,7 +139,14 @@ bool FArchitectCircleBricksTest::RunTest(const FString&)
         {
             return false;
         }
+        const FArchitectCircleTarget AroundSeam{Grid, {First.Ring, Grid.Sectors(First.Ring) - 1}};
+        TestFalse(TEXT("A pending reservation cannot support a neighbor"), Blocks->HasCourseNeighbor(*Planet, AroundSeam));
         Blocks->Finish(FirstDebit, true);
+        if (!bWallFirst)
+        {
+            TestTrue(TEXT("A confirmed brick can support its neighbor across the closing seam"),
+                Blocks->HasCourseNeighbor(*Planet, AroundSeam));
+        }
         const AActor* Existing = Placed(Planet, bWallFirst ? PlanetTag : CircleTag);
         if (!TestNotNull(TEXT("Initial brick is confirmed"), Existing))
         {

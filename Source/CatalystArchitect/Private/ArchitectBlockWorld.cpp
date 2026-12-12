@@ -22,7 +22,8 @@ struct FArchitectBrickMesh
     TArray<FArchitectBrickEdge> Edges;
     bool bFitted = false;
 
-    void Triangle(FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis)
+    void Triangle(FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis,
+        const TOptional<FVector>& TextureOrigin = {})
     {
         const FVector Out = FVector::CrossProduct(C - A, B - A).GetSafeNormal();
         if (Out.IsNearlyZero())
@@ -30,13 +31,15 @@ struct FArchitectBrickMesh
             return;
         }
         const FVector Tangent = (UAxis - Out * FVector::DotProduct(UAxis, Out)).GetSafeNormal();
+        const FVector Origin = TextureOrigin.Get(A);
         for (const FVector& Point : {A, B, C})
         {
             Bounds += Point;
             Indices.Add(Vertices.Num());
             Vertices.Add(Point - Center);
             Normals.Add(Out);
-            UV.Emplace(FVector::DotProduct(Point - A, UAxis) / 100., FVector::DotProduct(Point - A, VAxis) / 100.);
+            UV.Emplace(FVector::DotProduct(Point - Origin, UAxis) / 100.,
+                FVector::DotProduct(Point - Origin, VAxis) / 100.);
             Tangents.Emplace(Tangent, false);
         }
     }
@@ -167,11 +170,11 @@ void BuildWedge(FArchitectBrickMesh& Brick, const FArchitectCircleTarget& Target
     {
         if ((FVector::DotProduct(FVector::CrossProduct(C - A, B - A), Grid.Axis) > 0.) != bTop)
         {
-            Brick.Triangle(A, C, B, Grid.FirstRay, Across);
+            Brick.Triangle(A, C, B, Grid.FirstRay, Across, Brick.Center);
         }
         else
         {
-            Brick.Triangle(A, B, C, Grid.FirstRay, Across);
+            Brick.Triangle(A, B, C, Grid.FirstRay, Across, Brick.Center);
         }
     };
     for (double Height : {0., Thickness})
@@ -197,8 +200,8 @@ void BuildWedge(FArchitectBrickMesh& Brick, const FArchitectCircleTarget& Target
     const auto Wall = [&](const FVector& A, const FVector& B, const FVector& TopA, const FVector& TopB)
     {
         const FVector Tangent = (B - A).GetSafeNormal();
-        Brick.Triangle(A, TopA, TopB, Tangent, Grid.Axis);
-        Brick.Triangle(A, TopB, B, Tangent, Grid.Axis);
+        Brick.Triangle(A, TopA, TopB, Tangent, Grid.Axis, Brick.Center);
+        Brick.Triangle(A, TopB, B, Tangent, Grid.Axis, Brick.Center);
     };
     for (int32 O = 0; O < OuterSteps; ++O)
     {
@@ -263,7 +266,7 @@ void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid)
         const FVector Up = Solid.GetTriNormal(Id);
         const FVector Basis = FMath::Abs(Up.Z) > .7 ? FVector::ForwardVector : FVector::UpVector;
         const FVector U = FVector::CrossProduct(Basis, Up).GetSafeNormal();
-        Brick.Triangle(A, B, C, U, FVector::CrossProduct(Up, U));
+        Brick.Triangle(A, B, C, U, FVector::CrossProduct(Up, U), Center);
     }
 }
 
@@ -348,6 +351,28 @@ bool UArchitectBlockWorld::IsOccupied(const AActor& Planet, const FArchitectCell
     const auto* State = Planets.Find(FObjectKey(&Planet));
     const auto* Block = State ? State->Slots.Find({Cell, {}}) : nullptr;
     return Block && Block->IsValid();
+}
+
+bool UArchitectBlockWorld::HasCourseNeighbor(const AActor& Planet, const FArchitectCircleTarget& Target) const
+{
+    const auto* State = Planets.Find(FObjectKey(&Planet));
+    const int32 Count = Target.Grid.Sectors(Target.Slot.Ring);
+    if (!State || Count == 1)
+    {
+        return false;
+    }
+    for (int32 Offset : {-1, 1})
+    {
+        auto Neighbor = Target;
+        Neighbor.Slot.Sector = (Target.Slot.Sector + Count + Offset) % Count;
+        const auto* Found = State->Slots.Find({{}, Neighbor});
+        const auto* Actor = Found ? Found->Get() : nullptr;
+        if (IsPlacedBlock(Actor, Planet))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 TOptional<FArchitectCircleTarget> UArchitectBlockWorld::CircleOf(const AActor& Planet, const AActor* Block) const
