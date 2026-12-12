@@ -6,6 +6,9 @@
   "Description": "Planet construction tools and presentation for Catalyst.",
   "Category": "Catalyst",
   "CanContainContent": false,
+  "Plugins": [
+    { "Name": "ProceduralMeshComponent", "Enabled": true }
+  ],
   "Modules": [
     {
       "Name": "CatalystArchitect",
