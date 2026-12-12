@@ -17,6 +17,7 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     FVector Anchor;
     FVector Edge;
     FVector Normal;
+    FVector StandPoint;
 
     static TOptional<FArchitectSurveyGuide> FromAim(EArchitectSurveyShape Shape,
         const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees);
@@ -52,9 +53,9 @@ enum class EArchitectSurveyEdit : uint8
 class CATALYSTARCHITECT_API FArchitectSurveySession
 {
 public:
-    void SetAiming(bool bAim, const FArchitectCell& FootCell);
+    void SetAiming(bool bAim, const FArchitectCell& FootCell, TOptional<FVector> FootPosition = {});
     void SelectShape(FVector2D Stick);
-    void UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim);
+    void UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim, TOptional<FVector> FootPosition = {});
     void SetCircleTilt(double TiltDegrees) { CircleTiltDegrees = TiltDegrees; }
     EArchitectSurveyEdit UpdateSquare(bool bDown, double Now);
     void CancelSquare(bool bDown);
@@ -66,6 +67,7 @@ public:
     const TOptional<FArchitectSurveyGuide>& GetPreview() const { return Preview; }
     TConstArrayView<FArchitectSurveySetGuide> GetLockedGuides() const { return Locked; }
     TConstArrayView<FArchitectSurveyProjection> GetProjections() const { return Projections; }
+    bool HasGuides() const { return !Locked.IsEmpty() || !Projections.IsEmpty(); }
     const FArchitectSurveySetGuide* GetAlignedGuide() const;
 
 private:
@@ -74,11 +76,11 @@ private:
     EArchitectSurveyShape Shape = EArchitectSurveyShape::SinglePlane;
     double CircleTiltDegrees = 0.;
     TOptional<FArchitectCell> AimAnchor;
+    TOptional<FVector> AimFootPosition;
     TOptional<FArchitectSurveyGuide> Preview;
     TOptional<double> SquareStarted;
     TOptional<FArchitectSurveyGuide> SquareGuide;
     bool bSquareDown = false;
-    bool bClearArmed = false;
     TArray<FArchitectSurveySetGuide> Locked;
     TArray<FArchitectSurveyProjection> Projections;
 };

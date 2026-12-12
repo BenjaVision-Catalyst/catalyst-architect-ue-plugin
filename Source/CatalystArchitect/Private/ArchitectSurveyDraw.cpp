@@ -17,6 +17,7 @@ const FLinearColor SetFlash(.7f, .96f, 1.f);
 constexpr double FlashPauseSeconds = .09;
 constexpr double FlashSeconds = .84;
 constexpr double PulseSeconds = 2.4;
+constexpr double StandRingRadiusCm = 32.;
 
 void AddTriangle(ArchitectSurveyDraw::FHaze& Haze, const FVector& A, const FVector& B, const FVector& C,
     FLinearColor ColorA, FLinearColor ColorB, FLinearColor ColorC)
@@ -41,6 +42,34 @@ void DrawArc(UCanvas& Canvas, FVector2D Centre, double Radius, double FirstAngle
     }
 }
 
+void DrawTraceSegment(UCanvas& Canvas, const FVector& A, const FVector& B, FLinearColor Color, float Thickness = 1.f)
+{
+    if (A.Z > 0. && B.Z > 0.)
+    {
+        Canvas.K2_DrawLine(FVector2D(A), FVector2D(B), Thickness, Color);
+    }
+}
+
+void DrawStandRing(UCanvas& Canvas, const FVector& StandPoint,
+    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color)
+{
+    const FVector Up = StandPoint.GetSafeNormal();
+    FVector U, V;
+    Up.FindBestAxisVectors(U, V);
+    const FVector Start = StandPoint + U * StandRingRadiusCm;
+    const FVector First = Canvas.Project(Project(Start), true);
+    FVector Previous = First;
+    constexpr int32 Segments = 32;
+    for (int32 Step = 1; Step <= Segments; ++Step)
+    {
+        const double Angle = Step * (2. * UE_DOUBLE_PI / Segments);
+        const FVector Point = StandPoint + StandRingRadiusCm * (FMath::Cos(Angle) * U + FMath::Sin(Angle) * V);
+        const FVector Screen = Step == Segments ? First : Canvas.Project(Project(Point), true);
+        DrawTraceSegment(Canvas, Previous, Screen, Color, 1.5f);
+        Previous = Screen;
+    }
+}
+
 void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSurveyGuide& Guide,
     TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color, float Opacity, double GlowScale,
     const FVector* MountPoint)
@@ -49,8 +78,7 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
     {
         return;
     }
-    const double GlowCm = GlowScale * (Guide.Shape == EArchitectSurveyShape::Circle
-        ? FMath::Min(18., FVector::Distance(Guide.Anchor, Guide.Edge) * .25) : 18.);
+    const double GlowCm = GlowScale * 18.;
     const FLinearColor NearColor = Color.CopyWithNewOpacity(Opacity);
     const FLinearColor ClearColor = Color.CopyWithNewOpacity(0.f);
     const FVector Mount = MountPoint ? Project(*MountPoint) : FVector::ZeroVector;
@@ -83,9 +111,9 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
             PreviousEdges[0] = Edges[0];
             PreviousEdges[1] = Edges[1];
         }
-        if (Index > 0 && PreviousScreen.Z > 0. && Screen.Z > 0.)
+        if (Index > 0)
         {
-            Canvas.K2_DrawLine(FVector2D(PreviousScreen), FVector2D(Screen), 1.f, Color);
+            DrawTraceSegment(Canvas, PreviousScreen, Screen, Color);
         }
         Previous = Centre;
         PreviousScreen = Screen;
@@ -106,14 +134,17 @@ void ArchitectSurveyDraw::SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitec
     if (Elapsed < FlashSeconds)
     {
         const double Flash = 1. - FMath::SmoothStep(FlashPauseSeconds, FlashSeconds, Elapsed);
-        Guide(Canvas, Haze, Survey.Guide, Project, FMath::Lerp(SetBlue, SetFlash, Flash),
+        const FLinearColor Color = FMath::Lerp(SetBlue, SetFlash, Flash);
+        Guide(Canvas, Haze, Survey.Guide, Project, Color,
             FMath::Lerp(.12f, .68f, Flash), FMath::Lerp(1., 2.6, Flash), MountPoint);
+        DrawStandRing(Canvas, Survey.Guide.StandPoint, Project, Color);
         return;
     }
     const double Phase = (Elapsed - FlashSeconds) * (2. * UE_DOUBLE_PI / PulseSeconds);
     const double Pulse = bCursorAligned ? .5 - .5 * FMath::Cos(Phase) : 0.;
-    Guide(Canvas, Haze, Survey.Guide, Project, FMath::Lerp(SetBlue, Laser, Pulse),
-        FMath::Lerp(.12f, .22f, Pulse), 1., MountPoint);
+    const FLinearColor Color = FMath::Lerp(SetBlue, Laser, Pulse);
+    Guide(Canvas, Haze, Survey.Guide, Project, Color, FMath::Lerp(.12f, .22f, Pulse), 1., MountPoint);
+    DrawStandRing(Canvas, Survey.Guide.StandPoint, Project, Color);
 }
 
 AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haze)

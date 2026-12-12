@@ -23,6 +23,9 @@ bool FArchitectSurveyTest::RunTest(const FString&)
     }
     const auto Plane = *Survey.GetPreview();
     const FVector AnchorUp = Plane.Anchor.GetSafeNormal();
+    auto ReversePlane = Plane;
+    Swap(ReversePlane.Anchor, ReversePlane.Edge);
+    TestFalse(TEXT("A plane with the opposite anchor is a different guide"), Plane.Overlaps(ReversePlane));
     const FArchitectCell PlaneEnd = FArchitectCell::At(Plane.Edge.GetSafeNormal() * 100050.);
     TestEqual(TEXT("The endpoint stays in the foot cell's row"), PlaneEnd.V, Foot.V);
     TestTrue(TEXT("The midpoint stays on the same radial course"),
@@ -36,9 +39,11 @@ bool FArchitectSurveyTest::RunTest(const FString&)
     TestTrue(TEXT("Square also removes the match with aim released"),
         Survey.UpdateSquare(false, .3) == EArchitectSurveyEdit::Removed);
 
-    Survey.SetAiming(true, Foot);
-    Survey.UpdatePreview(OtherFoot, Target);
+    const FVector StandPoint(100071., 105., 113.);
+    Survey.SetAiming(true, Foot, StandPoint);
+    Survey.UpdatePreview(OtherFoot, Target, StandPoint + FVector(0., 300., 0.));
     TestTrue(TEXT("Aim freezes the foot anchor"), Survey.GetPreview()->Anchor.Equals(Plane.Anchor));
+    TestTrue(TEXT("The marker records where the player stood"), Survey.GetPreview()->StandPoint.Equals(StandPoint));
     Survey.UpdateSquare(true, 1.);
     TestTrue(TEXT("Square adds the plane"), Survey.UpdateSquare(false, 1.1) == EArchitectSurveyEdit::Added);
     Survey.SelectShape(FVector2D(.2, 0.));
@@ -61,6 +66,17 @@ bool FArchitectSurveyTest::RunTest(const FString&)
     TestTrue(TEXT("The entire rim stays in one plane"), FMath::IsNearlyZero(
         FVector::DotProduct(Circle.TracePoint(.75) - Circle.Anchor, Circle.Normal)));
     TestTrue(TEXT("The last segment closes exactly on the first"), Circle.TracePoint(0.) == Circle.TracePoint(1.));
+    TestTrue(TEXT("The circle haze runs along the tilted cylinder axis on both sides of the rim"),
+        Circle.GlowDirection(Circle.TracePoint(0.)).Equals(Circle.Normal)
+        && Circle.GlowDirection(Circle.TracePoint(.5)).Equals(Circle.Normal));
+    auto ShiftedCylinder = Circle;
+    ShiftedCylinder.Anchor += Circle.Normal * 100.;
+    ShiftedCylinder.Edge += Circle.Normal * 100.;
+    TestFalse(TEXT("A coaxial cylinder at another anchor is a different guide"), Circle.Overlaps(ShiftedCylinder));
+    auto TiltedCylinder = Circle;
+    TiltedCylinder.Normal = AnchorUp;
+    TestFalse(TEXT("A cylinder with the same anchor and radius but a different axis does not match"),
+        Circle.Overlaps(TiltedCylinder));
     Survey.UpdateSquare(true, 2.);
     TestTrue(TEXT("Square adds the circle without moving the plane"),
         Survey.UpdateSquare(false, 2.1) == EArchitectSurveyEdit::Added
@@ -85,6 +101,7 @@ bool FArchitectSurveyTest::RunTest(const FString&)
     }
     const auto& Shot = Survey.GetProjections()[0];
     TestTrue(TEXT("A separate mount does not shift either guide"), Shot.Guides[0].Guide.Anchor.Equals(Plane.Anchor)
+        && Shot.Guides[0].Guide.StandPoint.Equals(StandPoint)
         && Shot.Guides[1].Guide.Edge.Equals(Circle.Edge)
         && Frame.TransformPosition(Shot.MountPoint).Equals(Mount.ImpactPoint));
     TestTrue(TEXT("Only a successful shot clears the set"), Survey.GetLockedGuides().IsEmpty());
@@ -135,7 +152,9 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
     TestNull(TEXT("A different radius leaves the earlier guide alone"), Survey.GetAlignedGuide());
     Tap(6.);
     Survey.UpdatePreview(Foot, FVector::ZeroVector);
+    Survey.SetAiming(false, Foot);
     Survey.UpdateSquare(true, 7.);
+    TestTrue(TEXT("Holding outside aim reports progress"), Survey.GetClearHoldProgress(8.).Get(0.) == .5);
     TestTrue(TEXT("Holding does not toggle partway through"), Survey.UpdateSquare(true, 8.99) == EArchitectSurveyEdit::None
         && Survey.GetLockedGuides().Num() == 1 && Survey.GetProjections().Num() == 1);
     TestTrue(TEXT("Two seconds clears the entire set without a valid preview"),
@@ -145,19 +164,18 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
         Survey.UpdateSquare(true, 9.5) == EArchitectSurveyEdit::None
         && Survey.UpdateSquare(false, 9.6) == EArchitectSurveyEdit::None);
     Survey.UpdatePreview(Foot, Point);
-    Survey.SetAiming(false, Foot);
     Survey.UpdateSquare(true, 10.);
-    TestFalse(TEXT("An unaimed hold has no clear progress"), Survey.GetClearHoldProgress(11.).IsSet());
-    TestTrue(TEXT("A long unaimed press does not clear"), Survey.UpdateSquare(true, 12.1) == EArchitectSurveyEdit::None);
-    TestTrue(TEXT("Releasing it still sets the guide"), Survey.UpdateSquare(false, 12.2) == EArchitectSurveyEdit::Added);
+    TestFalse(TEXT("Remove all has no clear progress when there are no guides"), Survey.GetClearHoldProgress(11.).IsSet());
+    TestTrue(TEXT("Holding a disabled Remove all has no effect"),
+        Survey.UpdateSquare(true, 12.1) == EArchitectSurveyEdit::None
+        && Survey.UpdateSquare(false, 12.2) == EArchitectSurveyEdit::None
+        && !Survey.HasGuides());
+    Tap(12.4);
     Survey.SetAiming(true, Foot);
     Survey.UpdateSquare(true, 13.);
     TestTrue(TEXT("An aimed hold reports clear progress"), Survey.GetClearHoldProgress(14.).Get(0.) == .5);
     Survey.SetAiming(false, Foot);
-    TestFalse(TEXT("Releasing aim disarms clear"), Survey.GetClearHoldProgress(14.).IsSet());
-    Survey.SetAiming(true, Foot);
-    TestTrue(TEXT("Re-entering aim midway through a hold cannot clear"), Survey.UpdateSquare(true, 15.1) == EArchitectSurveyEdit::None
-        && Survey.GetLockedGuides().Num() == 1);
+    TestTrue(TEXT("Progress survives releasing aim"), Survey.GetClearHoldProgress(14.).Get(0.) == .5);
     Survey.CancelSquare(true);
     TestTrue(TEXT("Stowing cancels the pending gesture"), Survey.UpdateSquare(false, 15.2) == EArchitectSurveyEdit::None
         && Survey.GetLockedGuides().Num() == 1);

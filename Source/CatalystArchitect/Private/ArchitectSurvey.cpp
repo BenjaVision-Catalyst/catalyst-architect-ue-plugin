@@ -41,7 +41,7 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
         const FVector TiltAxis = FVector::CrossProduct(Up, Radius).GetSafeNormal();
         // Positive tilt drops the rim on the side the player is aiming toward.
         const FQuat Tilt(TiltAxis, FMath::DegreesToRadians(CircleTiltDegrees));
-        return FArchitectSurveyGuide{Shape, Anchor, Anchor + Tilt.RotateVector(Radius), Tilt.RotateVector(Up)};
+        return FArchitectSurveyGuide{Shape, Anchor, Anchor + Tilt.RotateVector(Radius), Tilt.RotateVector(Up), Anchor};
     }
 
     const FVector AimDirection = BodyAim.GetSafeNormal();
@@ -64,7 +64,7 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
     const FVector Edge = CellTop(RowEnd);
     const FVector Normal = FVector::CrossProduct(Up, Edge.GetSafeNormal()).GetSafeNormal();
     return Normal.IsNearlyZero() ? TOptional<FArchitectSurveyGuide>()
-        : TOptional<FArchitectSurveyGuide>(FArchitectSurveyGuide{Shape, Anchor, Edge, Normal});
+        : TOptional<FArchitectSurveyGuide>(FArchitectSurveyGuide{Shape, Anchor, Edge, Normal, Anchor});
 }
 
 FVector FArchitectSurveyGuide::TracePoint(double Fraction) const
@@ -83,7 +83,7 @@ FVector FArchitectSurveyGuide::TracePoint(double Fraction) const
 
 FVector FArchitectSurveyGuide::GlowDirection(const FVector& Point) const
 {
-    return Shape == EArchitectSurveyShape::Circle ? (Point - Anchor).GetSafeNormal() : Point.GetSafeNormal();
+    return Shape == EArchitectSurveyShape::Circle ? Normal : Point.GetSafeNormal();
 }
 
 int32 FArchitectSurveyGuide::TraceSegments() const
@@ -94,35 +94,31 @@ int32 FArchitectSurveyGuide::TraceSegments() const
 
 bool FArchitectSurveyGuide::Overlaps(const FArchitectSurveyGuide& Other) const
 {
-    if (Shape != Other.Shape)
+    if (Shape != Other.Shape || FVector::DistSquared(Anchor, Other.Anchor) > FMath::Square(OverlapCm))
     {
         return false;
     }
-    const auto Coincides = [](const FVector& A, const FVector& B)
-    {
-        return FVector::DistSquared(A, B) <= FMath::Square(OverlapCm);
-    };
     if (Shape == EArchitectSurveyShape::SinglePlane)
     {
-        return (Coincides(Anchor, Other.Anchor) && Coincides(Edge, Other.Edge))
-            || (Coincides(Anchor, Other.Edge) && Coincides(Edge, Other.Anchor));
+        return FVector::DistSquared(Edge, Other.Edge) <= FMath::Square(OverlapCm);
     }
     const double Radius = FVector::Distance(Anchor, Edge);
     const double OtherRadius = FVector::Distance(Other.Anchor, Other.Edge);
-    return Coincides(Anchor, Other.Anchor) && FMath::Abs(Radius - OtherRadius) <= OverlapCm
+    return FMath::Abs(Radius - OtherRadius) <= OverlapCm
         && FVector::CrossProduct(Normal, Other.Normal).Size() * FMath::Max(Radius, OtherRadius) <= OverlapCm;
 }
 
-void FArchitectSurveySession::SetAiming(bool bAim, const FArchitectCell& FootCell)
+void FArchitectSurveySession::SetAiming(bool bAim, const FArchitectCell& FootCell, TOptional<FVector> FootPosition)
 {
     if (bAim && !AimAnchor)
     {
         AimAnchor = FootCell;
+        AimFootPosition = FootPosition;
     }
     else if (!bAim)
     {
         AimAnchor.Reset();
-        bClearArmed = false;
+        AimFootPosition.Reset();
     }
 }
 
@@ -135,15 +131,19 @@ void FArchitectSurveySession::SelectShape(FVector2D Stick)
     }
 }
 
-void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim)
+void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim,
+    TOptional<FVector> FootPosition)
 {
     Preview = FArchitectSurveyGuide::FromAim(Shape, AimAnchor ? *AimAnchor : FootCell, BodyAim, CircleTiltDegrees);
+    if (Preview)
+    {
+        Preview->StandPoint = (AimAnchor ? AimFootPosition : FootPosition).Get(Preview->Anchor);
+    }
 }
 
 void FArchitectSurveySession::CancelSquare(bool bDown)
 {
     bSquareDown = bDown;
-    bClearArmed = false;
     SquareStarted.Reset();
     SquareGuide.Reset();
 }
@@ -156,15 +156,18 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
     {
         SquareStarted = Now;
         SquareGuide = Preview;
-        bClearArmed = IsAiming();
     }
     if (!SquareStarted)
     {
         return EArchitectSurveyEdit::None;
     }
-    if (bClearArmed && Now - *SquareStarted >= ClearHoldSeconds)
+    if (Now - *SquareStarted >= ClearHoldSeconds)
     {
         CancelSquare(bDown);
+        if (!HasGuides())
+        {
+            return EArchitectSurveyEdit::None;
+        }
         Locked.Reset();
         Projections.Reset();
         return EArchitectSurveyEdit::Cleared;
@@ -189,7 +192,7 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
 
 TOptional<double> FArchitectSurveySession::GetClearHoldProgress(double Now) const
 {
-    if (bClearArmed && SquareStarted)
+    if (HasGuides() && SquareStarted)
     {
         return FMath::Clamp((Now - *SquareStarted) / ClearHoldSeconds, 0., 1.);
     }

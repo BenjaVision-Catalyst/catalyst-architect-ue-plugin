@@ -19,11 +19,13 @@ to set the radius. It starts level. The guide also accepts an explicit tilt
 for testing a sloped circle.
 
 Tap Square while equipped to set the guide under the cursor or remove a
-coincident guide. Holding Square for two seconds while aiming clears the
-locked and mounted guides on the current planet. A valid mount keeps its mounting point separate from the guide
-geometry. The host supplies the aim and mount hits and routes the input events.
+matching guide. The anchor, shape and selected size identify the guide.
+Holding Square for two seconds clears the locked and mounted guides on the
+current planet. A valid mount stores its mounting point separately and
+preserves the guide and its standing position.
 
 `ArchitectSurveyDraw` renders the trace over the scene and draws the haze as
 depth-tested world geometry. A newly set guide flashes and eases to deep blue.
-When the cursor aligns with a set guide, the shared trace pulses from deep blue
-to cursor blue.
+The circle guide's haze extends along its cylinder axis. A small ring marks
+where the player stood when setting a guide. When the cursor matches a set
+guide, the shared trace pulses from deep blue to cursor blue.
