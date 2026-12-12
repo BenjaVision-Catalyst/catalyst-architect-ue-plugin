@@ -1,0 +1,16 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1",
+  "FriendlyName": "Catalyst Architect",
+  "Description": "Planet construction tools and presentation for Catalyst.",
+  "Category": "Catalyst",
+  "CanContainContent": false,
+  "Modules": [
+    {
+      "Name": "CatalystArchitect",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    }
+  ]
+}
