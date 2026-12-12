@@ -12,6 +12,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyEditTest, "Catalyst.Architect.S
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyReticleTest, "Catalyst.Architect.Survey.ReticleSelection",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyCircleSnapTest, "Catalyst.Architect.Survey.MountedCirclePlacement",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FArchitectSurveyTest::RunTest(const FString&)
 {
@@ -234,6 +236,54 @@ bool FArchitectSurveyReticleTest::RunTest(const FString&)
     TestTrue(TEXT("Square removes the guide that was pointed to at press even after looking away"),
         Survey.UpdateSquare(false, 3.1, Circle.Id) == EArchitectSurveyEdit::Removed && Survey.GetProjections().IsEmpty()
         && Survey.GetLockedGuides().Num() == 1);
+    return true;
+}
+
+bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
+{
+    const auto Foot = FArchitectCell::At(FVector(100050., 100., 110.));
+    const FVector Aim(100050., 450., 110.);
+    FArchitectSurveySession Survey;
+    Survey.SetAiming(true, Foot);
+    Survey.SelectShape({1., 0.});
+    Survey.UpdatePreview(Foot, Aim);
+    Survey.UpdateSquare(true, 0.);
+    Survey.UpdateSquare(false, .1);
+    if (!TestEqual(TEXT("One level draft"), Survey.GetLockedGuides().Num(), 1))
+    {
+        return false;
+    }
+    const auto Draft = Survey.GetLockedGuides()[0];
+    const FVector Rim = Draft.Guide.TracePoint(.25);
+    const FVector Outward = (Rim - Draft.Guide.Anchor).GetSafeNormal();
+    const FVector Hit = Rim + Outward * 30. - Draft.Guide.Normal * 70.;
+    TestFalse(TEXT("A draft has no placement snap"), Survey.SnapToMountedCircle(Hit).IsSet());
+
+    FHitResult Mount;
+    Mount.bBlockingHit = true;
+    Mount.ImpactPoint = Aim;
+    Mount.ImpactNormal = Draft.Guide.Normal;
+    TestEqual(TEXT("The level circle mounts"), Survey.Deploy(Mount, FTransform::Identity), 1);
+    const auto Snap = Survey.SnapToMountedCircle(Hit);
+    TestTrue(TEXT("Near terrain snaps to the actual trace and keeps its guide identity"),
+        Snap && Snap->Point.Equals(Rim) && Snap->GuideId == Draft.Id);
+    TestFalse(TEXT("Away from the ring ordinary placement still applies"),
+        Survey.SnapToMountedCircle(Rim + Outward * 60.).IsSet());
+    TestFalse(TEXT("A different floor cannot snap"), Survey.SnapToMountedCircle(Rim - Draft.Guide.Normal * 110.).IsSet());
+
+    Survey.UpdateSquare(true, 1., Draft.Id);
+    Survey.UpdateSquare(false, 1.1);
+    TestFalse(TEXT("Removing the guide removes its snap"), Survey.SnapToMountedCircle(Hit).IsSet());
+    Survey.SetCircleTilt(15.);
+    Survey.UpdatePreview(Foot, Aim);
+    Survey.UpdateSquare(true, 2.);
+    Survey.UpdateSquare(false, 2.1);
+    if (!TestEqual(TEXT("The tilted circle mounts"), Survey.Deploy(Mount, FTransform::Identity), 1))
+    {
+        return false;
+    }
+    TestFalse(TEXT("Tilted circles do not create a ground ring"),
+        Survey.SnapToMountedCircle(Survey.GetProjections()[0].Guides[0].Guide.Edge).IsSet());
     return true;
 }
 

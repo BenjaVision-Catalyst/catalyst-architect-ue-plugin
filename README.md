@@ -29,3 +29,8 @@ bright-blue laser colours. A newly set guide flashes and eases to laser blue.
 The circle guide's haze extends along its cylinder axis. Point at a saved
 trace to temporarily use it as the cursor. The trace pulses between laser blue
 and cursor white. Looking away restores the selected plane or circle preview.
+
+To build a ground ring, mount a level circle, stow the projector and equip
+blocks. Aim at terrain near the trace. The circle pulses when the reticle
+snaps to it. Press or hold the equipped hand's trigger and work around the
+circle to place grid blocks one at a time.

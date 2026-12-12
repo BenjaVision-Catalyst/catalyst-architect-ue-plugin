@@ -41,6 +41,12 @@ struct CATALYSTARCHITECT_API FArchitectSurveyProjection
     TArray<FArchitectSurveySetGuide> Guides;
 };
 
+struct FArchitectSurveyCircleSnap
+{
+    FVector Point;
+    FGuid GuideId;
+};
+
 enum class EArchitectSurveyEdit : uint8
 {
     None,
@@ -61,6 +67,8 @@ public:
     void CancelSquare(bool bDown);
     int32 Deploy(const FHitResult& Mount, const FTransform& PlanetFrame);
     TOptional<double> GetClearHoldProgress(double Now) const;
+    /** Finds the nearest point on a mounted level circle close to the terrain hit. */
+    TOptional<FArchitectSurveyCircleSnap> SnapToMountedCircle(const FVector& BodySurfacePoint) const;
 
     bool IsAiming() const { return AimAnchor.IsSet(); }
     EArchitectSurveyShape GetShape() const { return Shape; }

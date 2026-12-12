@@ -198,6 +198,46 @@ TOptional<double> FArchitectSurveySession::GetClearHoldProgress(double Now) cons
     return {};
 }
 
+TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCircle(const FVector& BodySurfacePoint) const
+{
+    constexpr double HalfBlockCm = CourseCm * .5;
+    constexpr double MinimumLevelAlignment = .99985;
+    TOptional<FArchitectSurveyCircleSnap> Best;
+    double BestDistanceSquared = TNumericLimits<double>::Max();
+    for (const auto& Projection : Projections)
+    {
+        for (const auto& Set : Projection.Guides)
+        {
+            const auto& Guide = Set.Guide;
+            if (Guide.Shape != EArchitectSurveyShape::Circle
+                || FVector::DotProduct(Guide.Normal, Guide.Anchor.GetSafeNormal()) < MinimumLevelAlignment)
+            {
+                continue;
+            }
+            const FVector Offset = BodySurfacePoint - Guide.Anchor;
+            if (FMath::Abs(FVector::DotProduct(Offset, Guide.Normal)) > CourseCm)
+            {
+                continue;
+            }
+            const FVector OnPlane = FVector::VectorPlaneProject(Offset, Guide.Normal);
+            const double Distance = OnPlane.Length();
+            const double Radius = FVector::Distance(Guide.Anchor, Guide.Edge);
+            if (Distance <= UE_DOUBLE_SMALL_NUMBER || FMath::Abs(Distance - Radius) > HalfBlockCm)
+            {
+                continue;
+            }
+            const FVector Point = Guide.Anchor + OnPlane * (Radius / Distance);
+            const double DistanceSquared = FVector::DistSquared(Point, BodySurfacePoint);
+            if (DistanceSquared < BestDistanceSquared)
+            {
+                Best = FArchitectSurveyCircleSnap{Point, Set.Id};
+                BestDistanceSquared = DistanceSquared;
+            }
+        }
+    }
+    return Best;
+}
+
 bool FArchitectSurveySession::CanSetPreview() const
 {
     return Preview && !HasMatchingGuide(Locked, *Preview)
