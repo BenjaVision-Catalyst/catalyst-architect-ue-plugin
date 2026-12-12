@@ -3,22 +3,28 @@
 #include "CanvasItem.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
-#include "GlobalRenderResources.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "Materials/MaterialInterface.h"
+#include "ProceduralMeshComponent.h"
 
 namespace
 {
 const FLinearColor Laser(.2f, .85f, 1.f);
 
-void AddTriangle(TArray<FCanvasUVTri>& Triangles, FVector2D A, FVector2D B, FVector2D C,
+const FLinearColor SetBlue(.025f, .16f, .72f);
+const FLinearColor SetFlash(.38f, .83f, 1.f);
+constexpr double FlashSeconds = .65;
+
+void AddTriangle(ArchitectSurveyDraw::FHaze& Haze, const FVector& A, const FVector& B, const FVector& C,
     FLinearColor ColorA, FLinearColor ColorB, FLinearColor ColorC)
 {
-    auto& Triangle = Triangles.AddDefaulted_GetRef();
-    Triangle.V0_Pos = A;
-    Triangle.V1_Pos = B;
-    Triangle.V2_Pos = C;
-    Triangle.V0_Color = ColorA;
-    Triangle.V1_Color = ColorB;
-    Triangle.V2_Color = ColorC;
+    Haze.Vertices.Add(A);
+    Haze.Vertices.Add(B);
+    Haze.Vertices.Add(C);
+    Haze.Colors.Add(ColorA);
+    Haze.Colors.Add(ColorB);
+    Haze.Colors.Add(ColorC);
 }
 
 void DrawArc(UCanvas& Canvas, FVector2D Centre, double Radius, double FirstAngle, double Sweep, FLinearColor Color)
@@ -32,69 +38,139 @@ void DrawArc(UCanvas& Canvas, FVector2D Centre, double Radius, double FirstAngle
         Previous = Next;
     }
 }
-}
 
-void ArchitectSurveyDraw::Guide(UCanvas& Canvas, const FArchitectSurveyGuide& Survey,
-    TFunctionRef<FVector(const FVector&)> Project, bool bLive, const FVector* MountPoint)
+void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSurveyGuide& Guide,
+    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color, float Opacity, double GlowScale,
+    const FVector* MountPoint)
 {
     if (!Canvas.Canvas)
     {
         return;
     }
-    const auto ToScreen = [&](const FVector& Point) { return Canvas.Project(Project(Point)); };
-    const double GlowCm = Survey.Shape == EArchitectSurveyShape::Circle
-        ? FMath::Min(18., FVector::Distance(Survey.Anchor, Survey.Edge) * .25) : 18.;
-    const FLinearColor Glow = Laser.CopyWithNewOpacity(bLive ? .17f : .10f);
-    const FLinearColor ClearGlow = Laser.CopyWithNewOpacity(0.f);
-    const FVector Emitter = MountPoint ? ToScreen(*MountPoint) : FVector::ZeroVector;
-    const int32 Segments = Survey.TraceSegments();
-    TArray<FCanvasUVTri> Haze;
-    Haze.Reserve(Segments * (MountPoint ? 5 : 4));
-    TArray<FVector> Trace;
-    Trace.Reserve(Segments + 1);
+    const double GlowCm = GlowScale * (Guide.Shape == EArchitectSurveyShape::Circle
+        ? FMath::Min(18., FVector::Distance(Guide.Anchor, Guide.Edge) * .25) : 18.);
+    const FLinearColor NearColor = Color.CopyWithNewOpacity(Opacity);
+    const FLinearColor ClearColor = Color.CopyWithNewOpacity(0.f);
+    const FVector Mount = MountPoint ? Project(*MountPoint) : FVector::ZeroVector;
+    const int32 Segments = Guide.TraceSegments();
+
     FVector Previous;
+    FVector PreviousScreen;
     FVector PreviousEdges[2];
     for (int32 Index = 0; Index <= Segments; ++Index)
     {
-        const FVector Point = Survey.TracePoint(double(Index) / Segments);
-        const FVector Screen = ToScreen(Point);
-        const FVector GlowOffset = Survey.GlowDirection(Point) * GlowCm;
-        const FVector Edges[] = {ToScreen(Point + GlowOffset), ToScreen(Point - GlowOffset)};
-        if (Index > 0 && Previous.Z > 0. && Screen.Z > 0.)
+        const FVector Point = Guide.TracePoint(double(Index) / Segments);
+        const FVector Centre = Project(Point);
+        const FVector Screen = Canvas.Project(Centre, true);
+        if (Opacity > 0.f)
         {
-            if (Emitter.Z > 0.)
+            const FVector GlowOffset = Guide.GlowDirection(Point) * GlowCm;
+            const FVector Edges[] = {Project(Point + GlowOffset), Project(Point - GlowOffset)};
+            if (Index > 0)
             {
-                AddTriangle(Haze, FVector2D(Emitter), FVector2D(Previous), FVector2D(Screen),
-                    Laser.CopyWithNewOpacity(.04f), ClearGlow, ClearGlow);
-            }
-            for (int32 Side = 0; Side < UE_ARRAY_COUNT(Edges); ++Side)
-            {
-                if (Edges[Side].Z > 0. && PreviousEdges[Side].Z > 0.)
+                for (int32 Side = 0; Side < UE_ARRAY_COUNT(Edges); ++Side)
                 {
-                    AddTriangle(Haze, FVector2D(Previous), FVector2D(Screen), FVector2D(Edges[Side]), Glow, Glow, ClearGlow);
-                    AddTriangle(Haze, FVector2D(Previous), FVector2D(Edges[Side]), FVector2D(PreviousEdges[Side]), Glow, ClearGlow, ClearGlow);
+                    AddTriangle(Haze, Previous, Centre, Edges[Side], NearColor, NearColor, ClearColor);
+                    AddTriangle(Haze, Previous, Edges[Side], PreviousEdges[Side], NearColor, ClearColor, ClearColor);
+                }
+                if (MountPoint)
+                {
+                    AddTriangle(Haze, Mount, Previous, Centre, Color.CopyWithNewOpacity(.04f), ClearColor, ClearColor);
                 }
             }
+            PreviousEdges[0] = Edges[0];
+            PreviousEdges[1] = Edges[1];
         }
-        Trace.Add(Screen);
-        Previous = Screen;
-        PreviousEdges[0] = Edges[0];
-        PreviousEdges[1] = Edges[1];
-    }
-    if (!Haze.IsEmpty())
-    {
-        FCanvasTriangleItem Ribbon(FVector2D::ZeroVector, FVector2D::ZeroVector, FVector2D::ZeroVector, GWhiteTexture);
-        Ribbon.BlendMode = SE_BLEND_Translucent;
-        Ribbon.TriangleList = MoveTemp(Haze);
-        Canvas.DrawItem(Ribbon);
-    }
-    for (int32 Index = 1; Index < Trace.Num(); ++Index)
-    {
-        if (Trace[Index - 1].Z > 0. && Trace[Index].Z > 0.)
+        if (Index > 0 && PreviousScreen.Z > 0. && Screen.Z > 0.)
         {
-            Canvas.K2_DrawLine(FVector2D(Trace[Index - 1]), FVector2D(Trace[Index]), bLive ? 1.8f : 1.3f, Laser);
+            Canvas.K2_DrawLine(FVector2D(PreviousScreen), FVector2D(Screen), 1.f, Color);
         }
+        Previous = Centre;
+        PreviousScreen = Screen;
     }
+}
+}
+
+void ArchitectSurveyDraw::Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Survey,
+    TFunctionRef<FVector(const FVector&)> Project, bool bCoincident)
+{
+    Guide(Canvas, Haze, Survey, Project, Laser, bCoincident ? 0.f : .17f, 1., nullptr);
+}
+
+void ArchitectSurveyDraw::SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveySetGuide& Survey,
+    TFunctionRef<FVector(const FVector&)> Project, double Now, const FVector* MountPoint)
+{
+    const double Elapsed = FMath::Clamp((Now - Survey.SetAtSeconds) / FlashSeconds, 0., 1.);
+    const double Flash = 1. - FMath::InterpEaseOut(0., 1., Elapsed, 2.0);
+    Guide(Canvas, Haze, Survey.Guide, Project, FMath::Lerp(SetBlue, SetFlash, Flash),
+        FMath::Lerp(.12f, .32f, Flash), FMath::Lerp(1., 1.55, Flash), MountPoint);
+}
+
+AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haze)
+{
+    if (Haze.Vertices.IsEmpty())
+    {
+        if (Actor && !Actor->IsHidden())
+        {
+            Actor->SetActorHiddenInGame(true);
+        }
+        return Actor;
+    }
+
+    auto* Mesh = Actor ? CastChecked<UProceduralMeshComponent>(Actor->GetRootComponent()) : nullptr;
+    if (!Mesh)
+    {
+        static const TCHAR* HazeMaterial = TEXT("/CatalystArchitect/Survey/M_SurveyHaze.M_SurveyHaze");
+        auto* Material = LoadObject<UMaterialInterface>(nullptr, HazeMaterial);
+        if (!ensureMsgf(Material, TEXT("Catalyst Architect survey haze material is missing")))
+        {
+            return nullptr;
+        }
+        FActorSpawnParameters Params;
+        Params.Name = TEXT("ArchitectSurveyHaze");
+        Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
+        Params.ObjectFlags = RF_Transient;
+        Actor = World.SpawnActor<AActor>(Params);
+        if (!Actor)
+        {
+            return nullptr;
+        }
+        Mesh = NewObject<UProceduralMeshComponent>(Actor, TEXT("SurveyHaze"), RF_Transient);
+        Actor->SetRootComponent(Mesh);
+        Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Mesh->SetCastShadow(false);
+        Mesh->SetReceivesDecals(false);
+        Mesh->SetHiddenInSceneCapture(true);
+        Mesh->SetMaterial(0, Material);
+        Mesh->RegisterComponent();
+    }
+
+    const FVector Origin = Haze.Vertices[0];
+    for (FVector& Vertex : Haze.Vertices)
+    {
+        Vertex -= Origin;
+    }
+    Mesh->SetWorldLocation(Origin);
+    const auto* Section = Mesh->GetProcMeshSection(0);
+    if (Section && Section->ProcVertexBuffer.Num() == Haze.Vertices.Num())
+    {
+        Mesh->UpdateMeshSection_LinearColor(0, Haze.Vertices, {}, {}, Haze.Colors, {}, false);
+    }
+    else
+    {
+        TArray<int32> Indices;
+        Indices.Reserve(Haze.Vertices.Num());
+        for (int32 Index = 0; Index < Haze.Vertices.Num(); ++Index)
+        {
+            Indices.Add(Index);
+        }
+        Mesh->CreateMeshSection_LinearColor(0, Haze.Vertices, Indices, {}, {}, Haze.Colors, {}, false, false);
+    }
+    if (Actor->IsHidden())
+    {
+        Actor->SetActorHiddenInGame(false);
+    }
+    return Actor;
 }
 
 void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey)
@@ -137,13 +213,20 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
         WriteLabel(54., bCircle ? NSLOCTEXT("ArchitectSurvey", "Circle", "Circle")
             : NSLOCTEXT("ArchitectSurvey", "Plane", "Single Plane"));
     }
+    if (Preview)
+    {
+        WriteLabel(72., Survey.PreviewOverlapsSetGuide()
+            ? NSLOCTEXT("ArchitectSurvey", "Remove", "Square Remove")
+            : NSLOCTEXT("ArchitectSurvey", "Add", "Square Add"));
+    }
     if (!Survey.GetLockedGuides().IsEmpty())
     {
-        WriteLabel(72., FText::Format(NSLOCTEXT("ArchitectSurvey", "LockCount", "{0} locked · Square Add · R2 Mount"),
+        WriteLabel(90., FText::Format(NSLOCTEXT("ArchitectSurvey", "LockCount", "{0} locked · R2 Mount"),
             FText::AsNumber(Survey.GetLockedGuides().Num())));
     }
-    else if (Preview)
+    if (!Survey.GetLockedGuides().IsEmpty() || !Survey.GetProjections().IsEmpty())
     {
-        WriteLabel(72., NSLOCTEXT("ArchitectSurvey", "Lock", "Square Lock"));
+        WriteLabel(Survey.GetLockedGuides().IsEmpty() ? 90. : 108.,
+            NSLOCTEXT("ArchitectSurvey", "Clear", "Hold Square 2 s to clear"));
     }
 }

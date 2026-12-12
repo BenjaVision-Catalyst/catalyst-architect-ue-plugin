@@ -18,7 +18,11 @@ right for Circle. The circle uses the foot cell as its centre and the reticle
 to set the radius. It starts level. The guide also accepts an explicit tilt
 for testing a sloped circle.
 
-Use `ArchitectSurveyDraw` to review the radial, trace and haze through the
-host's normal world projection. Locking adds a guide to the same set. A valid
-mount consumes that set and keeps the mounting point separate from its guide
+Tap Square to set the guide under the cursor or remove a coincident guide.
+Holding Square for two seconds clears the locked and mounted guides on the
+current planet. A valid mount keeps its mounting point separate from the guide
 geometry. The host supplies the aim and mount hits and routes the input events.
+
+`ArchitectSurveyDraw` renders the trace over the scene and draws the haze as
+depth-tested world geometry. The bright blue cursor stays visible over a guide
+while the set guide flashes and eases to deep blue.

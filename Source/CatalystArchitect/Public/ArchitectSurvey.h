@@ -24,13 +24,28 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     FVector TracePoint(double Fraction) const;
     FVector GlowDirection(const FVector& TracePoint) const;
     int32 TraceSegments() const;
+    bool Overlaps(const FArchitectSurveyGuide& Other) const;
+};
+
+struct CATALYSTARCHITECT_API FArchitectSurveySetGuide
+{
+    FArchitectSurveyGuide Guide;
+    double SetAtSeconds;
 };
 
 struct CATALYSTARCHITECT_API FArchitectSurveyProjection
 {
     FVector MountPoint;
     FVector MountNormal;
-    TArray<FArchitectSurveyGuide> Guides;
+    TArray<FArchitectSurveySetGuide> Guides;
+};
+
+enum class EArchitectSurveyEdit : uint8
+{
+    None,
+    Added,
+    Removed,
+    Cleared
 };
 
 /** Holds the current preview and the set confirmed before firing a marker. */
@@ -41,18 +56,27 @@ public:
     void SelectShape(FVector2D Stick);
     void UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim);
     void SetCircleTilt(double TiltDegrees) { CircleTiltDegrees = TiltDegrees; }
-    bool LockPreview();
-    TOptional<FArchitectSurveyProjection> Deploy(const FHitResult& Mount, const FTransform& PlanetFrame);
+    EArchitectSurveyEdit UpdateSquare(bool bDown, double Now);
+    void CancelSquare(bool bDown);
+    int32 Deploy(const FHitResult& Mount, const FTransform& PlanetFrame);
 
     bool IsAiming() const { return AimAnchor.IsSet(); }
     EArchitectSurveyShape GetShape() const { return Shape; }
     const TOptional<FArchitectSurveyGuide>& GetPreview() const { return Preview; }
-    TConstArrayView<FArchitectSurveyGuide> GetLockedGuides() const { return Locked; }
+    TConstArrayView<FArchitectSurveySetGuide> GetLockedGuides() const { return Locked; }
+    TConstArrayView<FArchitectSurveyProjection> GetProjections() const { return Projections; }
+    bool PreviewOverlapsSetGuide() const;
 
 private:
+    bool RemoveMatchingGuide(const FArchitectSurveyGuide& Guide);
+
     EArchitectSurveyShape Shape = EArchitectSurveyShape::SinglePlane;
     double CircleTiltDegrees = 0.;
     TOptional<FArchitectCell> AimAnchor;
     TOptional<FArchitectSurveyGuide> Preview;
-    TArray<FArchitectSurveyGuide> Locked;
+    TOptional<double> SquareStarted;
+    TOptional<FArchitectSurveyGuide> SquareGuide;
+    bool bSquareDown = false;
+    TArray<FArchitectSurveySetGuide> Locked;
+    TArray<FArchitectSurveyProjection> Projections;
 };

@@ -6,6 +6,13 @@ namespace
 {
 constexpr double CourseCm = 100.;
 constexpr double StickDeadZone = .45;
+constexpr double OverlapCm = 5.;
+constexpr double ClearHoldSeconds = 2.;
+
+int32 FindMatchingGuide(TConstArrayView<FArchitectSurveySetGuide> Guides, const FArchitectSurveyGuide& Guide)
+{
+    return Guides.IndexOfByPredicate([&](const FArchitectSurveySetGuide& Set) { return Set.Guide.Overlaps(Guide); });
+}
 
 FVector CellTop(const FArchitectCell& Cell)
 {
@@ -85,6 +92,27 @@ int32 FArchitectSurveyGuide::TraceSegments() const
         FMath::CeilToInt(FVector::Distance(Anchor, Edge) / CourseCm), 1, 96);
 }
 
+bool FArchitectSurveyGuide::Overlaps(const FArchitectSurveyGuide& Other) const
+{
+    if (Shape != Other.Shape)
+    {
+        return false;
+    }
+    const auto Coincides = [](const FVector& A, const FVector& B)
+    {
+        return FVector::DistSquared(A, B) <= FMath::Square(OverlapCm);
+    };
+    if (Shape == EArchitectSurveyShape::SinglePlane)
+    {
+        return (Coincides(Anchor, Other.Anchor) && Coincides(Edge, Other.Edge))
+            || (Coincides(Anchor, Other.Edge) && Coincides(Edge, Other.Anchor));
+    }
+    const double Radius = FVector::Distance(Anchor, Edge);
+    const double OtherRadius = FVector::Distance(Other.Anchor, Other.Edge);
+    return Coincides(Anchor, Other.Anchor) && FMath::Abs(Radius - OtherRadius) <= OverlapCm
+        && FVector::CrossProduct(Normal, Other.Normal).Size() * FMath::Max(Radius, OtherRadius) <= OverlapCm;
+}
+
 void FArchitectSurveySession::SetAiming(bool bAim, const FArchitectCell& FootCell)
 {
     if (bAim && !AimAnchor)
@@ -94,6 +122,7 @@ void FArchitectSurveySession::SetAiming(bool bAim, const FArchitectCell& FootCel
     else if (!bAim)
     {
         AimAnchor.Reset();
+        CancelSquare(bSquareDown);
     }
 }
 
@@ -111,25 +140,99 @@ void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, cons
     Preview = FArchitectSurveyGuide::FromAim(Shape, AimAnchor ? *AimAnchor : FootCell, BodyAim, CircleTiltDegrees);
 }
 
-bool FArchitectSurveySession::LockPreview()
+void FArchitectSurveySession::CancelSquare(bool bDown)
 {
-    if (!IsAiming() || !Preview)
-    {
-        return false;
-    }
-    Locked.Add(*Preview);
-    return true;
+    bSquareDown = bDown;
+    SquareStarted.Reset();
+    SquareGuide.Reset();
 }
 
-TOptional<FArchitectSurveyProjection> FArchitectSurveySession::Deploy(const FHitResult& Mount,
-    const FTransform& PlanetFrame)
+EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double Now)
+{
+    const bool bPressed = bDown && !bSquareDown;
+    bSquareDown = bDown;
+    if (!IsAiming())
+    {
+        CancelSquare(bDown);
+        return EArchitectSurveyEdit::None;
+    }
+    if (bPressed)
+    {
+        SquareStarted = Now;
+        SquareGuide = Preview;
+    }
+    if (!SquareStarted)
+    {
+        return EArchitectSurveyEdit::None;
+    }
+    if (Now - *SquareStarted >= ClearHoldSeconds)
+    {
+        CancelSquare(bDown);
+        Locked.Reset();
+        Projections.Reset();
+        return EArchitectSurveyEdit::Cleared;
+    }
+    if (bDown)
+    {
+        return EArchitectSurveyEdit::None;
+    }
+    const auto Target = SquareGuide;
+    CancelSquare(false);
+    if (!Target)
+    {
+        return EArchitectSurveyEdit::None;
+    }
+    if (RemoveMatchingGuide(*Target))
+    {
+        return EArchitectSurveyEdit::Removed;
+    }
+    Locked.Add({*Target, Now});
+    return EArchitectSurveyEdit::Added;
+}
+
+bool FArchitectSurveySession::PreviewOverlapsSetGuide() const
+{
+    return Preview && (FindMatchingGuide(Locked, *Preview) != INDEX_NONE
+        || Projections.ContainsByPredicate([&](const FArchitectSurveyProjection& Projection)
+        {
+            return FindMatchingGuide(Projection.Guides, *Preview) != INDEX_NONE;
+        }));
+}
+
+bool FArchitectSurveySession::RemoveMatchingGuide(const FArchitectSurveyGuide& Guide)
+{
+    const int32 LockedIndex = FindMatchingGuide(Locked, Guide);
+    if (LockedIndex != INDEX_NONE)
+    {
+        Locked.RemoveAt(LockedIndex);
+        return true;
+    }
+    for (int32 Index = 0; Index < Projections.Num(); ++Index)
+    {
+        auto& Guides = Projections[Index].Guides;
+        const int32 MountedIndex = FindMatchingGuide(Guides, Guide);
+        if (MountedIndex != INDEX_NONE)
+        {
+            Guides.RemoveAt(MountedIndex);
+            if (Guides.IsEmpty())
+            {
+                Projections.RemoveAt(Index);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+int32 FArchitectSurveySession::Deploy(const FHitResult& Mount, const FTransform& PlanetFrame)
 {
     if (!IsAiming() || Locked.IsEmpty() || !Mount.IsValidBlockingHit())
     {
-        return {};
+        return 0;
     }
-    FArchitectSurveyProjection Projection{PlanetFrame.InverseTransformPosition(Mount.ImpactPoint),
-        PlanetFrame.InverseTransformVectorNoScale(Mount.ImpactNormal).GetSafeNormal(), MoveTemp(Locked)};
+    const int32 Count = Locked.Num();
+    Projections.Add({PlanetFrame.InverseTransformPosition(Mount.ImpactPoint),
+        PlanetFrame.InverseTransformVectorNoScale(Mount.ImpactNormal).GetSafeNormal(), MoveTemp(Locked)});
     Locked.Reset();
-    return Projection;
+    return Count;
 }
