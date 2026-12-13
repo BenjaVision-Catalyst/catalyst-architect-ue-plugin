@@ -29,7 +29,8 @@ from the guide.
 `ArchitectSurveyDraw` renders the trace over the scene and draws the haze as
 depth-tested world geometry. The host theme supplies the white cursor and
 bright-blue laser colours. A newly set guide flashes and eases to laser blue.
-The circle guide's haze extends along its cylinder axis. Point at a saved
+The line lights a feathered plane and the circle lights a cylindrical wall.
+The haze compensates for camera exposure. Point at a saved
 trace to temporarily use it as the cursor. The trace pulses between laser blue
 and cursor white. Looking away restores the selected plane or circle preview.
 
