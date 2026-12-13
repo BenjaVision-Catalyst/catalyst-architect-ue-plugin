@@ -57,15 +57,17 @@ bool FArchitectSurveyTest::RunTest(const FString&)
     Survey.SelectShape(FVector2D(1., 0.));
     Survey.SetCircleTilt(15.);
     const FVector AlongAim = FVector::VectorPlaneProject(Target - Plane.Anchor, AnchorUp).GetSafeNormal();
-    Survey.UpdatePreview(OtherFoot, Plane.Anchor + AlongAim * 400.);
+    const FVector RimAim = Plane.Anchor + AlongAim * 400.;
+    const FArchitectCell RimCell = FArchitectCell::At(RimAim.GetSafeNormal() * Foot.Center().Length());
+    Survey.UpdatePreview(OtherFoot, RimAim);
     if (!TestTrue(TEXT("The other radial choice previews a circle"), Survey.GetPreview().IsSet()
         && Survey.GetShape() == EArchitectSurveyShape::Circle))
     {
         return false;
     }
     const auto Circle = *Survey.GetPreview();
-    TestTrue(TEXT("Aiming sets the radius while preserving the centre"), Circle.Anchor.Equals(Plane.Anchor)
-        && FMath::IsNearlyEqual(FVector::Distance(Circle.Anchor, Circle.Edge), 400.));
+    TestTrue(TEXT("Aiming snaps the rim to the planet column and preserves the centre"), Circle.Anchor.Equals(Plane.Anchor)
+        && Circle.Edge.GetSafeNormal().Equals(RimCell.Center().GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
     TestTrue(TEXT("The far rim slopes down 15 degrees"), FMath::IsNearlyEqual(
         FVector::DotProduct((Circle.Edge - Circle.Anchor).GetSafeNormal(), AnchorUp),
         -FMath::Sin(FMath::DegreesToRadians(15.))));
@@ -254,6 +256,22 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
         return false;
     }
     const auto Draft = Survey.GetLockedGuides()[0];
+    const FArchitectCell AimCell = FArchitectCell::At(Aim.GetSafeNormal() * Foot.Center().Length());
+    const FVector FootPoint = Foot.Center() - Foot.Center().GetSafeNormal() * 13.;
+    const FVector NearEdgeOfCell = AimCell.Point(AimCell.U + .85, AimCell.V + .15, 100850.);
+    const auto FromSameColumn = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, Foot, NearEdgeOfCell, 0.);
+    TestTrue(TEXT("Aiming anywhere in the same column keeps the rim and seam fixed"),
+        FromSameColumn && FromSameColumn->Edge.Equals(Draft.Guide.Edge, UE_DOUBLE_SMALL_NUMBER));
+    const FVector NextColumn = AimCell.Point(AimCell.U + 1.5, AimCell.V + .5, 100850.);
+    const auto FromNextColumn = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, Foot, NextColumn, 0., FootPoint);
+    TestTrue(TEXT("Aiming into the next column moves the rim by a grid step"),
+        FromNextColumn && !FromNextColumn->Edge.Equals(Draft.Guide.Edge, 50.)
+        && FromNextColumn->Edge.GetSafeNormal().Equals(NextColumn.GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
+    TestTrue(TEXT("The level rim stays at the anchor's foot height"),
+        FromNextColumn && FMath::IsNearlyZero(
+            FVector::DotProduct(FromNextColumn->Edge - FootPoint, FromNextColumn->Normal)));
+    TestFalse(TEXT("The anchor column cannot create a zero-radius guide"),
+        FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, Foot, FootPoint, 0.).IsSet());
     const FVector Rim = Draft.Guide.TracePoint(.25);
     const FVector Outward = (Rim - Draft.Guide.Anchor).GetSafeNormal();
     const FVector Hit = Rim + Outward * 30. - Draft.Guide.Normal * 70.;
@@ -267,6 +285,9 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     const auto Snap = Survey.SnapToMountedCircle(Hit);
     TestTrue(TEXT("Near terrain snaps to the actual trace and keeps its guide identity"),
         Snap && Snap->Point.Equals(Rim) && Snap->Grid.Id == Draft.Id);
+    TestTrue(TEXT("The first brick seam inherits the snapped bearing at the projected rim"),
+        Snap && Snap->Grid.Point(Snap->Grid.GuideRadius, 0., FArchitectCircleGrid::BaseBelowGuideCm)
+            .Equals(Draft.Guide.Edge, UE_DOUBLE_SMALL_NUMBER));
     TestFalse(TEXT("Away from the ring ordinary placement still applies"),
         Survey.SnapToMountedCircle(Rim + Outward * 60.).IsSet());
     TestFalse(TEXT("A different floor cannot snap"), Survey.SnapToMountedCircle(Rim - Draft.Guide.Normal * 110.).IsSet());

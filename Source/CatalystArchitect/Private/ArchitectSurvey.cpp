@@ -31,6 +31,12 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
 
     FVector Anchor = CellTop(FootCell);
     const FVector Up = Anchor.GetSafeNormal();
+    const FVector AimDirection = BodyAim.GetSafeNormal();
+    if (AimDirection.IsNearlyZero())
+    {
+        return {};
+    }
+    const FArchitectCell AimCell = FArchitectCell::At(AimDirection * ((FootCell.RadiusMeters + .5) * CourseCm));
     if (Shape == EArchitectSurveyShape::Circle)
     {
         // Keep the cell's angular address, with the floor at the actual foot height.
@@ -38,23 +44,29 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
         {
             Anchor += Up * FVector::DotProduct(*BodyFoot - Anchor, Up);
         }
-        const FVector Radius = FVector::VectorPlaneProject(BodyAim - Anchor, Up);
-        if (Radius.IsNearlyZero())
+        if (AimCell == FootCell)
         {
             return {};
         }
-        const FVector TiltAxis = FVector::CrossProduct(Up, Radius).GetSafeNormal();
-        // Positive tilt drops the rim on the side the player is aiming toward.
-        const FQuat Tilt(TiltAxis, FMath::DegreesToRadians(CircleTiltDegrees));
-        return FArchitectSurveyGuide{Shape, Anchor, Anchor + Tilt.RotateVector(Radius), Tilt.RotateVector(Up)};
+        const FVector RimDirection = AimCell.Center().GetSafeNormal();
+        const FVector TiltAxis = FVector::CrossProduct(Up, RimDirection * Anchor.Length() - Anchor).GetSafeNormal();
+        if (TiltAxis.IsNearlyZero())
+        {
+            return {};
+        }
+        // Intersect the aimed-at column's centreline with the guide plane.
+        // This fixes the rim and the brick seam even when the terrain slopes.
+        const FVector Normal = FQuat(TiltAxis, FMath::DegreesToRadians(CircleTiltDegrees)).RotateVector(Up);
+        const double Alignment = FVector::DotProduct(RimDirection, Normal);
+        const double Offset = FVector::DotProduct(Anchor, Normal);
+        if (FMath::IsNearlyZero(Alignment) || FMath::IsNearlyZero(Offset) || Alignment * Offset < 0.)
+        {
+            return {};
+        }
+        return FArchitectSurveyGuide{Shape, Anchor, RimDirection * (Offset / Alignment), Normal};
     }
 
-    const FVector AimDirection = BodyAim.GetSafeNormal();
-    if (AimDirection.IsNearlyZero())
-    {
-        return {};
-    }
-    FArchitectCell RowEnd = FArchitectCell::At(AimDirection * ((FootCell.RadiusMeters + .5) * CourseCm));
+    FArchitectCell RowEnd = AimCell;
     if (RowEnd.Face == FootCell.Face)
     {
         if (FMath::Abs(RowEnd.U - FootCell.U) >= FMath::Abs(RowEnd.V - FootCell.V))

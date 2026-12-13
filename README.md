@@ -14,9 +14,11 @@ revisions are later stages.
 
 `FArchitectSurveySession` holds the body-fixed preview and locked set. An
 aim session fixes the foot cell. The radial uses left for Single Plane and
-right for Circle. The circle uses the foot cell as its centre and the reticle
-to set the radius. It starts level. The guide also accepts an explicit tilt
-for testing a sloped circle.
+right for Circle. The circle uses the foot cell as its centre and the
+player's foot height for the level plane. The far rim and first brick seam
+snap to the centreline of the planet-grid column under the reticle, using
+the anchor's radial course to resolve the column. That centreline intersects
+the guide plane at the rim, including when the guide is tilted.
 
 Tap Square while equipped to set the preview or remove the guide under the
 reticle. Holding Square for two seconds clears the locked and mounted guides
