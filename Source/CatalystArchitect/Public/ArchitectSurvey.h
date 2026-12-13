@@ -62,6 +62,9 @@ public:
     void SetAiming(bool bAim, const FArchitectCell& FootCell);
     void SelectShape(FVector2D Stick);
     void UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim);
+    /** Samples the reticle ray in the body frame after undoing the rendered chart. */
+    void UpdateCirclePreviewFromReticle(const FArchitectCell& FootCell, const FVector& BodySurfaceAim,
+        TFunctionRef<FVector(double)> BodyPointAt, double RayLengthCm);
     void SetCircleTilt(double TiltDegrees) { CircleTiltDegrees = TiltDegrees; }
     EArchitectSurveyEdit UpdateSquare(bool bDown, double Now, const FGuid& PointedGuideId = {});
     void CancelSquare(bool bDown);

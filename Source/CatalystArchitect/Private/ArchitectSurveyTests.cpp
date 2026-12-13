@@ -275,6 +275,51 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
             FVector::DotProduct(FromNextColumn->Edge - AnchorTop, FromNextColumn->Normal)));
     TestFalse(TEXT("The anchor column cannot create a zero-radius guide"),
         FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, Foot, FootPoint, 0.).IsSet());
+
+    if (!FromNextColumn)
+    {
+        return false;
+    }
+    FArchitectSurveySession ReticleSurvey;
+    ReticleSurvey.SetAiming(true, Foot);
+    ReticleSurvey.SelectShape({1., 0.});
+    const FVector Along = (Draft.Guide.Edge - AnchorTop).GetSafeNormal();
+    const FVector Direction = (Along - Draft.Guide.Normal * .6).GetSafeNormal();
+    const double FirstRadius = FVector::Distance(Draft.Guide.Edge, AnchorTop);
+    const double NextRadius = FVector::Distance(FromNextColumn->Edge, AnchorTop);
+    const double Midpoint = (FirstRadius + NextRadius) * .5;
+    const auto AimAtRadius = [&](double Radius)
+    {
+        const FVector PlaneAim = AnchorTop + Along * Radius;
+        const auto BodyPointAt = [&](double Distance)
+        {
+            // The ray curves in body coordinates and reaches the plane at 300 cm.
+            return PlaneAim + Direction * (Distance - 300.) + Draft.Guide.Normal *
+                (.00005 * FMath::Square(Distance - 300.));
+        };
+        ReticleSurvey.UpdateCirclePreviewFromReticle(Foot, BodyPointAt(600.), BodyPointAt, 1000.);
+    };
+    const auto HasRadius = [&](double Radius)
+    {
+        const auto& Preview = ReticleSurvey.GetPreview();
+        return Preview && FMath::IsNearlyEqual(FVector::Distance(Preview->Edge, AnchorTop), Radius);
+    };
+    AimAtRadius(FirstRadius);
+    TestTrue(TEXT("The circle snaps at the plane crossing of an oblique reticle ray"), HasRadius(FirstRadius));
+    AimAtRadius(Midpoint + .5);
+    TestTrue(TEXT("Reticle jitter near the outward midpoint holds the current radius"), HasRadius(FirstRadius));
+    AimAtRadius(Midpoint + 12.);
+    TestTrue(TEXT("Aiming past the midpoint selects the outer radius"), HasRadius(NextRadius));
+    AimAtRadius(Midpoint - .5);
+    TestTrue(TEXT("Reticle jitter near the inward midpoint holds the current radius"), HasRadius(NextRadius));
+    AimAtRadius(Midpoint - 12.);
+    TestTrue(TEXT("Aiming inside the midpoint selects the inner radius"), HasRadius(FirstRadius));
+    ReticleSurvey.UpdateCirclePreviewFromReticle(Foot, Aim, [&](double Distance)
+    {
+        return Draft.Guide.Edge + Draft.Guide.Normal * (100. + Distance);
+    }, 1000.);
+    TestFalse(TEXT("An upward reticle ray without a plane crossing has no circle preview"),
+        ReticleSurvey.GetPreview().IsSet());
     const FVector Rim = Draft.Guide.TracePoint(.25);
     const FVector Outward = (Rim - Draft.Guide.Anchor).GetSafeNormal();
     const FVector Hit = Rim + Outward * 30. - Draft.Guide.Normal * 70.;

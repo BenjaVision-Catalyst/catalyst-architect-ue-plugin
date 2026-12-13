@@ -146,6 +146,80 @@ void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, cons
     Preview = FArchitectSurveyGuide::FromAim(Shape, AimAnchor ? *AimAnchor : FootCell, BodyAim, CircleTiltDegrees);
 }
 
+void FArchitectSurveySession::UpdateCirclePreviewFromReticle(const FArchitectCell& FootCell,
+    const FVector& BodySurfaceAim, TFunctionRef<FVector(double)> BodyPointAt, double RayLengthCm)
+{
+    const FArchitectCell& AnchorCell = AimAnchor ? *AimAnchor : FootCell;
+    const FVector Anchor = CellTop(AnchorCell);
+    FVector Normal = Anchor.GetSafeNormal();
+    if (!FMath::IsNearlyZero(CircleTiltDegrees))
+    {
+        const auto Tilted = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle,
+            AnchorCell, BodySurfaceAim, CircleTiltDegrees);
+        if (!Tilted)
+        {
+            Preview.Reset();
+            return;
+        }
+        Normal = Tilted->Normal;
+    }
+    const auto Height = [&](double Distance)
+    {
+        return FVector::DotProduct(BodyPointAt(Distance) - Anchor, Normal);
+    };
+
+    // A straight screen ray can bend in the body frame. Find its first
+    // crossing along the inverse projection, then refine the bracket.
+    constexpr int32 RaySegments = 8;
+    double Near = 0.;
+    double NearHeight = Height(Near);
+    for (int32 Segment = 1; Segment <= RaySegments; ++Segment)
+    {
+        double Far = RayLengthCm * Segment / RaySegments;
+        const double FarHeight = Height(Far);
+        if (NearHeight * FarHeight <= 0. && !FMath::IsNearlyEqual(NearHeight, FarHeight))
+        {
+            if (NearHeight == 0.)
+            {
+                Far = Near;
+            }
+            while (Far - Near > .1)
+            {
+                const double Middle = (Near + Far) * .5;
+                if ((Height(Middle) > 0.) == (NearHeight > 0.))
+                {
+                    Near = Middle;
+                }
+                else
+                {
+                    Far = Middle;
+                }
+            }
+            const FVector Aim = BodyPointAt((Near + Far) * .5);
+            const auto Candidate = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle,
+                AnchorCell, Aim, CircleTiltDegrees);
+            if (Candidate && Preview && Preview->Shape == EArchitectSurveyShape::Circle
+                && Preview->Anchor == Anchor && FVector::DotProduct(Preview->Normal, Normal) > .9998)
+            {
+                const double AimedRadius = FVector::VectorPlaneProject(Aim - Anchor, Normal).Length();
+                const double CurrentError = FMath::Abs(FVector::Distance(Preview->Edge, Anchor) - AimedRadius);
+                const double CandidateError = FMath::Abs(FVector::Distance(Candidate->Edge, Anchor) - AimedRadius);
+                // Require a small improvement to avoid flicker at a grid boundary.
+                constexpr double RadiusSwitchMarginCm = 2.;
+                if (CurrentError <= CandidateError + RadiusSwitchMarginCm)
+                {
+                    return;
+                }
+            }
+            Preview = Candidate;
+            return;
+        }
+        Near = Far;
+        NearHeight = FarHeight;
+    }
+    Preview.Reset();
+}
+
 void FArchitectSurveySession::CancelSquare(bool bDown)
 {
     bSquareDown = bDown;
