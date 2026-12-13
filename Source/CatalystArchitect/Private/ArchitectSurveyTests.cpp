@@ -263,13 +263,16 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     TestTrue(TEXT("Aiming anywhere in the same column keeps the rim and seam fixed"),
         FromSameColumn && FromSameColumn->Edge.Equals(Draft.Guide.Edge, UE_DOUBLE_SMALL_NUMBER));
     const FVector NextColumn = AimCell.Point(AimCell.U + 1.5, AimCell.V + .5, 100850.);
-    const auto FromNextColumn = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, Foot, NextColumn, 0., FootPoint);
+    const auto FromNextColumn = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, Foot, NextColumn, 0.);
     TestTrue(TEXT("Aiming into the next column moves the rim by a grid step"),
         FromNextColumn && !FromNextColumn->Edge.Equals(Draft.Guide.Edge, 50.)
         && FromNextColumn->Edge.GetSafeNormal().Equals(NextColumn.GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
-    TestTrue(TEXT("The level rim stays at the anchor's foot height"),
+    const FVector AnchorTop = Foot.Point(Foot.U + .5, Foot.V + .5, 100. * (Foot.RadiusMeters + 1.));
+    TestTrue(TEXT("The centre snaps to the exact top of the foot cell"),
+        FromNextColumn && FromNextColumn->Anchor.Equals(AnchorTop, UE_DOUBLE_SMALL_NUMBER));
+    TestTrue(TEXT("The level rim stays in the tangent plane at the snapped anchor"),
         FromNextColumn && FMath::IsNearlyZero(
-            FVector::DotProduct(FromNextColumn->Edge - FootPoint, FromNextColumn->Normal)));
+            FVector::DotProduct(FromNextColumn->Edge - AnchorTop, FromNextColumn->Normal)));
     TestFalse(TEXT("The anchor column cannot create a zero-radius guide"),
         FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, Foot, FootPoint, 0.).IsSet());
     const FVector Rim = Draft.Guide.TracePoint(.25);
@@ -286,8 +289,11 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     TestTrue(TEXT("Near terrain snaps to the actual trace and keeps its guide identity"),
         Snap && Snap->Point.Equals(Rim) && Snap->Grid.Id == Draft.Id);
     TestTrue(TEXT("The first brick seam inherits the snapped bearing at the projected rim"),
-        Snap && Snap->Grid.Point(Snap->Grid.GuideRadius, 0., FArchitectCircleGrid::BaseBelowGuideCm)
+        Snap && Snap->Grid.Point(Snap->Grid.GuideRadius, 0., FArchitectCircleGrid::CourseCm)
             .Equals(Draft.Guide.Edge, UE_DOUBLE_SMALL_NUMBER));
+    TestTrue(TEXT("The top of the first brick course meets the anchor plane"),
+        Snap && (Snap->Grid.Origin + Snap->Grid.Axis * FArchitectCircleGrid::CourseCm)
+            .Equals(AnchorTop, UE_DOUBLE_SMALL_NUMBER));
     TestFalse(TEXT("Away from the ring ordinary placement still applies"),
         Survey.SnapToMountedCircle(Rim + Outward * 60.).IsSet());
     TestFalse(TEXT("A different floor cannot snap"), Survey.SnapToMountedCircle(Rim - Draft.Guide.Normal * 110.).IsSet());

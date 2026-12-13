@@ -24,7 +24,6 @@ struct CATALYSTARCHITECT_API FArchitectCircleGrid
     double GuideRadius = 0.;
 
     static constexpr double CourseCm = 100.;
-    static constexpr double BaseBelowGuideCm = 40.;
 
     double Radius(int32 Boundary) const;
     int32 Sectors(int32 Ring) const;

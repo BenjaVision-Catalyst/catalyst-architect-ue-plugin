@@ -14,11 +14,11 @@ revisions are later stages.
 
 `FArchitectSurveySession` holds the body-fixed preview and locked set. An
 aim session fixes the foot cell. The radial uses left for Single Plane and
-right for Circle. The circle uses the foot cell as its centre and the
-player's foot height for the level plane. The far rim and first brick seam
-snap to the centreline of the planet-grid column under the reticle, using
-the anchor's radial course to resolve the column. That centreline intersects
-the guide plane at the rim, including when the guide is tilted.
+right for Circle. The centre snaps to the top centre of the foot cell. The
+far rim and first brick seam snap to the centreline of the planet-grid
+column under the reticle, using the anchor's radial course to resolve the
+column. That centreline intersects the guide plane at the rim, including
+when the guide is tilted.
 
 Tap Square while equipped to set the preview or remove the guide under the
 reticle. Holding Square for two seconds clears the locked and mounted guides
@@ -42,8 +42,8 @@ green outline shows the shape ready to place, including any cut against the
 wall. Across a subdivision, aim at either half of the face to select its
 corresponding brick.
 
-The guide freezes the centre, axis, angular seam and radius. Each course is
-one metre wide and shares its curved boundary samples with the adjacent
+The guide freezes the centre, axis, angular seam and radius. The level
+guide lies at the top of the first brick course. Each course is one metre wide and shares its curved boundary samples with the adjacent
 course. Sector counts double outward as their width reaches the subdivision
 threshold. The innermost course is a single cap. Placed bricks carry their
 circle grid even if the projector guide is cleared.
