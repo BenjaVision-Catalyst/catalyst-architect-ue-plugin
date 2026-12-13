@@ -327,13 +327,15 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
     if (Now - *SquareStarted >= ClearHoldSeconds)
     {
         CancelSquare(bDown);
-        if (!HasGuides())
+        if (Locked.IsEmpty())
         {
             return EArchitectSurveyEdit::None;
         }
-        ClearSelection();
+        if (Locked.ContainsByPredicate([&](const FArchitectSurveySetGuide& Guide) { return Guide.Id == SelectedGuideId; }))
+        {
+            ClearSelection();
+        }
         Locked.Reset();
-        Projections.Reset();
         return EArchitectSurveyEdit::Cleared;
     }
     if (bDown)
@@ -357,7 +359,7 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
 
 TOptional<double> FArchitectSurveySession::GetClearHoldProgress(double Now) const
 {
-    if (HasGuides() && SquareStarted)
+    if (!Locked.IsEmpty() && SquareStarted)
     {
         return FMath::Clamp((Now - *SquareStarted) / ClearHoldSeconds, 0., 1.);
     }

@@ -28,9 +28,9 @@ Tap Square while equipped to set the preview or remove the guide at the
 cursor. While aiming, Cross pins the guide under the reticle as the cursor.
 Press Cross again to release it. With Circle active, Triangle switches
 between sizing from centre to rim and sizing from rim to rim. Holding Square
-for two seconds clears the locked guides and deployed markers on the current
-planet. The marker's sphere is the light source. The guides keep the geometry
-and positions set before firing.
+for two seconds clears the guides loaded in the tool. Deployed markers keep
+their guides. The marker's sphere is the light source. The guides keep the
+geometry and positions set before firing.
 
 `ArchitectSurveyDraw` renders the trace over the scene and draws the haze as
 depth-tested world geometry. The host theme supplies the white cursor and

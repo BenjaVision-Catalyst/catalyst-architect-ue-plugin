@@ -207,29 +207,40 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
     TestTrue(TEXT("A tap also removes a pointed-to mounted guide"), Tap(4., MountedId) == EArchitectSurveyEdit::Removed);
     TestTrue(TEXT("An empty mount disappears"), Survey.GetProjections().IsEmpty());
     Tap(5.);
-    MountImmediately(Survey, Mount);
+    if (!TestEqual(TEXT("A deployed circle is present before bulk clear"), MountImmediately(Survey, Mount), 1))
+    {
+        return false;
+    }
+    const auto DeployedCircle = Survey.GetProjections()[0];
     Survey.UpdatePreview(Foot, OtherPoint);
     TestTrue(TEXT("A different radius can still be set"), Survey.CanSetPreview());
     Tap(6.);
+    const FGuid DeployedGuide = DeployedCircle.Guides[0].Id;
+    TestTrue(TEXT("The player can also have a deployed guide selected"), Survey.SelectGuide(DeployedGuide));
     Survey.UpdatePreview(Foot, FVector::ZeroVector);
     Survey.SetAiming(false, Foot);
-    Survey.UpdateSquare(true, 7.);
+    Survey.UpdateSquare(true, 7., DeployedGuide);
     TestTrue(TEXT("Holding outside aim reports progress"), Survey.GetClearHoldProgress(8.).Get(0.) == .5);
     TestTrue(TEXT("Holding does not toggle partway through"), Survey.UpdateSquare(true, 8.99) == EArchitectSurveyEdit::None
         && Survey.GetLockedGuides().Num() == 1 && Survey.GetProjections().Num() == 1);
-    TestTrue(TEXT("Two seconds clears the entire set without a valid preview"),
+    TestTrue(TEXT("Two seconds clears only the loaded set, even over a deployed guide"),
         Survey.UpdateSquare(true, 9.) == EArchitectSurveyEdit::Cleared
-        && Survey.GetLockedGuides().IsEmpty() && Survey.GetProjections().IsEmpty());
+        && Survey.GetLockedGuides().IsEmpty()
+        && Survey.GetProjections().Num() == 1 && Survey.GetProjections()[0].Id == DeployedCircle.Id
+        && Survey.GetProjections()[0].Guides[0].Id == DeployedGuide
+        && Survey.GetSelectedGuideId() == DeployedGuide);
     TestTrue(TEXT("The same held button and its release are consumed"),
         Survey.UpdateSquare(true, 9.5) == EArchitectSurveyEdit::None
         && Survey.UpdateSquare(false, 9.6) == EArchitectSurveyEdit::None);
-    Survey.UpdatePreview(Foot, Point);
-    Survey.UpdateSquare(true, 10.);
-    TestFalse(TEXT("Remove all has no clear progress when there are no guides"), Survey.GetClearHoldProgress(11.).IsSet());
+    Survey.ClearSelection();
+    Survey.UpdatePreview(Foot, OtherPoint);
+    Survey.UpdateSquare(true, 10., DeployedGuide);
+    TestFalse(TEXT("A deployed guide alone gives no bulk clear progress"), Survey.GetClearHoldProgress(11.).IsSet());
     TestTrue(TEXT("Holding a disabled Remove all has no effect"),
         Survey.UpdateSquare(true, 12.1) == EArchitectSurveyEdit::None
         && Survey.UpdateSquare(false, 12.2) == EArchitectSurveyEdit::None
-        && !Survey.HasGuides());
+        && Survey.GetLockedGuides().IsEmpty()
+        && Survey.GetProjections().Num() == 1 && Survey.GetProjections()[0].Id == DeployedCircle.Id);
     Tap(12.4);
     Survey.SetAiming(true, Foot);
     Survey.UpdateSquare(true, 13.);
