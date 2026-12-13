@@ -15,6 +15,15 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyReticleTest, "Catalyst.Architec
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyCircleSnapTest, "Catalyst.Architect.Survey.MountedCirclePlacement",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
+namespace
+{
+int32 MountImmediately(FArchitectSurveySession& Survey, const FHitResult& Hit)
+{
+    const auto Shot = Survey.BeginShot();
+    return Shot ? Survey.Deploy(*Shot, Hit, FTransform::Identity) : 0;
+}
+}
+
 bool FArchitectSurveyTest::RunTest(const FString&)
 {
     const FArchitectCell Foot = FArchitectCell::At(FVector(100050., 100., 110.));
@@ -99,11 +108,21 @@ bool FArchitectSurveyTest::RunTest(const FString&)
 
     FHitResult Mount;
     const FTransform Frame(FRotator(15., 30., 0.), FVector(212., 357., 789.));
-    TestEqual(TEXT("A missed mount keeps the locked guides"), Survey.Deploy(Mount, Frame), 0);
+    const auto Fired = Survey.BeginShot();
+    if (!TestTrue(TEXT("R2 carries the two locked guides and waits for impact"), Fired.IsSet()
+        && Fired->GuideIds.Num() == 2 && Survey.GetLockedGuides().Num() == 2 && Survey.GetProjections().IsEmpty()))
+    {
+        return false;
+    }
+    TestEqual(TEXT("A missed shot keeps the locked guides"), Survey.Deploy(*Fired, Mount, Frame), 0);
+    Survey.UpdateSquare(true, 3.);
+    TestTrue(TEXT("Another guide can be locked during flight"),
+        Survey.UpdateSquare(false, 3.1) == EArchitectSurveyEdit::Added);
+    Survey.SetAiming(false, OtherFoot);
     Mount.bBlockingHit = true;
     Mount.ImpactPoint = FVector(752., 1344., 927.);
     Mount.ImpactNormal = FVector::UpVector;
-    if (!TestEqual(TEXT("A valid shot deploys both locked guides together"), Survey.Deploy(Mount, Frame), 2))
+    if (!TestEqual(TEXT("Impact after releasing aim deploys only the guides fired together"), Survey.Deploy(*Fired, Mount, Frame), 2))
     {
         return false;
     }
@@ -111,7 +130,9 @@ bool FArchitectSurveyTest::RunTest(const FString&)
     TestTrue(TEXT("A separate mount does not shift either guide"), Shot.Guides[0].Guide.Anchor.Equals(Plane.Anchor)
         && Shot.Guides[1].Guide.Edge.Equals(Circle.Edge)
         && Frame.TransformPosition(Shot.MountPoint).Equals(Mount.ImpactPoint));
-    TestTrue(TEXT("Only a successful shot clears the set"), Survey.GetLockedGuides().IsEmpty());
+    TestTrue(TEXT("The marker keeps its identifier and the later guide stays locked"),
+        Shot.Id == Fired->Id && Survey.GetLockedGuides().Num() == 1);
+    TestEqual(TEXT("An impact cannot deploy the same guides twice"), Survey.Deploy(*Fired, Mount, Frame), 0);
     FArchitectSurveySession Measurement;
     Measurement.SetAiming(true, Foot);
     Measurement.SelectShape({1., 0.});
@@ -178,7 +199,7 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
     Mount.bBlockingHit = true;
     Mount.ImpactPoint = OtherRim;
     Mount.ImpactNormal = Circle.Normal;
-    if (!TestEqual(TEXT("The circle can be mounted"), Survey.Deploy(Mount, FTransform::Identity), 1))
+    if (!TestEqual(TEXT("The circle can be mounted"), MountImmediately(Survey, Mount), 1))
     {
         return false;
     }
@@ -186,7 +207,7 @@ bool FArchitectSurveyEditTest::RunTest(const FString&)
     TestTrue(TEXT("A tap also removes a pointed-to mounted guide"), Tap(4., MountedId) == EArchitectSurveyEdit::Removed);
     TestTrue(TEXT("An empty mount disappears"), Survey.GetProjections().IsEmpty());
     Tap(5.);
-    Survey.Deploy(Mount, FTransform::Identity);
+    MountImmediately(Survey, Mount);
     Survey.UpdatePreview(Foot, OtherPoint);
     TestTrue(TEXT("A different radius can still be set"), Survey.CanSetPreview());
     Tap(6.);
@@ -234,7 +255,7 @@ bool FArchitectSurveyReticleTest::RunTest(const FString&)
     Mount.bBlockingHit = true;
     Mount.ImpactPoint = Target;
     Mount.ImpactNormal = FVector::ForwardVector;
-    if (!TestEqual(TEXT("The plane is mounted"), Survey.Deploy(Mount, FTransform::Identity), 1))
+    if (!TestEqual(TEXT("The plane is mounted"), MountImmediately(Survey, Mount), 1))
     {
         return false;
     }
@@ -367,7 +388,7 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     Mount.bBlockingHit = true;
     Mount.ImpactPoint = Aim;
     Mount.ImpactNormal = Draft.Guide.Normal;
-    TestEqual(TEXT("The level circle mounts"), Survey.Deploy(Mount, FTransform::Identity), 1);
+    TestEqual(TEXT("The level circle mounts"), MountImmediately(Survey, Mount), 1);
     const auto Snap = Survey.SnapToMountedCircle(Hit);
     TestTrue(TEXT("Near terrain snaps to the actual trace and keeps its guide identity"),
         Snap && Snap->Point.Equals(Rim) && Snap->Grid.Id == Draft.Id);
@@ -388,7 +409,7 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     Survey.UpdatePreview(Foot, Aim);
     Survey.UpdateSquare(true, 2.);
     Survey.UpdateSquare(false, 2.1);
-    if (!TestEqual(TEXT("The tilted circle mounts"), Survey.Deploy(Mount, FTransform::Identity), 1))
+    if (!TestEqual(TEXT("The tilted circle mounts"), MountImmediately(Survey, Mount), 1))
     {
         return false;
     }

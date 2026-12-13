@@ -20,15 +20,17 @@ right for Circle. The centre snaps to the top centre of the foot cell. The
 far rim and first brick seam snap to the centreline of the planet-grid
 column where the reticle ray crosses the guide plane. The radius stays on
 its current step until the reticle is closer to the next one. The anchor's
-radial course determines the grid resolution. R2 uses the surface hit to
-mount the projector.
+radial course determines the grid resolution. While aiming, R2 fires a
+marker carrying the locked guides. It activates the guides when its spike
+attaches to terrain or construction. A missed shot leaves the guides locked.
 
 Tap Square while equipped to set the preview or remove the guide at the
 cursor. While aiming, Cross pins the guide under the reticle as the cursor.
 Press Cross again to release it. With Circle active, Triangle switches
-between sizing from centre to rim and sizing from rim to rim. Holding Square for two seconds clears the locked and mounted guides
-on the current planet. A valid mount stores its mounting point separately
-from the guide.
+between sizing from centre to rim and sizing from rim to rim. Holding Square
+for two seconds clears the locked guides and deployed markers on the current
+planet. The marker's sphere is the light source. The guides keep the geometry
+and positions set before firing.
 
 `ArchitectSurveyDraw` renders the trace over the scene and draws the haze as
 depth-tested world geometry. The host theme supplies the white cursor and

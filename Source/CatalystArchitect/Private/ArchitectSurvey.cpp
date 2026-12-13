@@ -445,15 +445,41 @@ bool FArchitectSurveySession::RemoveGuide(const FGuid& Id)
     return false;
 }
 
-int32 FArchitectSurveySession::Deploy(const FHitResult& Mount, const FTransform& PlanetFrame)
+TOptional<FArchitectSurveyShot> FArchitectSurveySession::BeginShot() const
 {
-    if (!IsAiming() || Locked.IsEmpty() || !Mount.IsValidBlockingHit())
+    if (!IsAiming() || Locked.IsEmpty())
+    {
+        return {};
+    }
+    FArchitectSurveyShot Shot{FGuid::NewGuid(), {}};
+    for (const auto& Set : Locked)
+    {
+        Shot.GuideIds.Add(Set.Id);
+    }
+    return Shot;
+}
+
+int32 FArchitectSurveySession::Deploy(const FArchitectSurveyShot& Shot, const FHitResult& Mount,
+    const FTransform& PlanetFrame)
+{
+    if (!Mount.IsValidBlockingHit())
     {
         return 0;
     }
-    const int32 Count = Locked.Num();
-    Projections.Add({PlanetFrame.InverseTransformPosition(Mount.ImpactPoint),
-        PlanetFrame.InverseTransformVectorNoScale(Mount.ImpactNormal).GetSafeNormal(), MoveTemp(Locked)});
-    Locked.Reset();
+    FArchitectSurveyProjection Projection{Shot.Id, PlanetFrame.InverseTransformPosition(Mount.ImpactPoint),
+        PlanetFrame.InverseTransformVectorNoScale(Mount.ImpactNormal).GetSafeNormal(), {}};
+    const int32 Count = Locked.RemoveAll([&](const FArchitectSurveySetGuide& Guide)
+    {
+        if (!Shot.GuideIds.Contains(Guide.Id))
+        {
+            return false;
+        }
+        Projection.Guides.Add(Guide);
+        return true;
+    });
+    if (Count > 0)
+    {
+        Projections.Add(MoveTemp(Projection));
+    }
     return Count;
 }

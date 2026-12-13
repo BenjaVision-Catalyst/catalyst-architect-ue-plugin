@@ -46,9 +46,16 @@ struct CATALYSTARCHITECT_API FArchitectSurveySetGuide
 
 struct CATALYSTARCHITECT_API FArchitectSurveyProjection
 {
+    FGuid Id;
     FVector MountPoint;
     FVector MountNormal;
     TArray<FArchitectSurveySetGuide> Guides;
+};
+
+struct CATALYSTARCHITECT_API FArchitectSurveyShot
+{
+    FGuid Id;
+    TSet<FGuid> GuideIds;
 };
 
 struct FArchitectSurveyCircleSnap
@@ -81,7 +88,8 @@ public:
     void SetCircleTilt(double TiltDegrees) { CircleTiltDegrees = TiltDegrees; }
     EArchitectSurveyEdit UpdateSquare(bool bDown, double Now, const FGuid& PointedGuideId = {});
     void CancelSquare(bool bDown);
-    int32 Deploy(const FHitResult& Mount, const FTransform& PlanetFrame);
+    TOptional<FArchitectSurveyShot> BeginShot() const;
+    int32 Deploy(const FArchitectSurveyShot& Shot, const FHitResult& Mount, const FTransform& PlanetFrame);
     TOptional<double> GetClearHoldProgress(double Now) const;
     /** Finds the nearest point on a mounted level circle close to the terrain hit. */
     TOptional<FArchitectSurveyCircleSnap> SnapToMountedCircle(const FVector& BodySurfacePoint) const;
