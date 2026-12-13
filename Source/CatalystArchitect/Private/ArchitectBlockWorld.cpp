@@ -559,6 +559,8 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
     auto* Mesh = NewObject<UProceduralMeshComponent>(Block);
     Block->SetRootComponent(Mesh);
     Mesh->SetWorldLocationAndRotation(Location, PlanetFrame.GetRotation());
+    Mesh->bAllowCullDistanceVolume = false;
+    Mesh->bNeverDistanceCull = true;
     Mesh->SetCollisionProfileName(TEXT("BlockAll"));
     Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Mesh->SetVisibility(false);
@@ -604,6 +606,7 @@ void UArchitectBlockWorld::Finish(const FGuid& Request, bool bConfirmed)
         auto* Mesh = CastChecked<UProceduralMeshComponent>(Block->GetRootComponent());
         Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
         Mesh->SetVisibility(true);
+        State->Placed.Add({Mesh, nullptr});
         VisitBuckets(Reserved.Bounds, [&](const FIntVector& Key) { State->Nearby.FindOrAdd(Key).Add(Block); });
         return;
     }
@@ -615,4 +618,119 @@ void UArchitectBlockWorld::Finish(const FGuid& Request, bool bConfirmed)
     {
         Block->Destroy();
     }
+}
+
+void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChanged,
+    TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition)
+{
+    auto* State = Planets.Find(FObjectKey(&Planet));
+    if (!State)
+    {
+        return;
+    }
+
+    TArray<FVector> Positions, Normals;
+    TArray<FProcMeshTangent> Tangents;
+    for (int32 Index = bChartChanged ? 0 : State->NumPresented; Index < State->Placed.Num(); ++Index)
+    {
+        FPresentedBlock& Block = State->Placed[Index];
+        auto* Native = Block.Native.Get();
+        if (!Native)
+        {
+            continue;
+        }
+        const FProcMeshSection& Section = *Native->GetProcMeshSection(0);
+        const FTransform& NativeTransform = Native->GetComponentTransform();
+        FVector Pivot;
+        bool bInChart = ProjectPosition(NativeTransform.GetLocation(), Pivot);
+        const int32 Count = Section.ProcVertexBuffer.Num();
+        Positions.Reset(Count);
+        for (int32 Vertex = 0; bInChart && Vertex < Count; ++Vertex)
+        {
+            FVector Point;
+            bInChart = ProjectPosition(NativeTransform.TransformPosition(Section.ProcVertexBuffer[Vertex].Position), Point);
+            if (bInChart)
+            {
+                Positions.Add(Point - Pivot);
+            }
+        }
+
+        auto* Visual = Block.Visual.Get();
+        if (!bInChart)
+        {
+            if (Visual)
+            {
+                Visual->SetVisibility(false);
+            }
+            Native->SetVisibility(true);
+            continue;
+        }
+
+        if (!Visual)
+        {
+            auto* Owner = Native->GetOwner();
+            Visual = NewObject<UProceduralMeshComponent>(Owner, TEXT("ArchitectPresentedMesh"), RF_Transient);
+            Visual->SetupAttachment(Native);
+            Visual->SetAbsolute(true, true, true);
+            Visual->SetCollisionProfileName(TEXT("NoCollision"));
+            Visual->SetCanEverAffectNavigation(false);
+            Visual->bAllowCullDistanceVolume = false;
+            Visual->bNeverDistanceCull = true;
+            Visual->SetMaterial(0, Native->GetMaterial(0));
+            FProcMeshSection RenderSection = Section;
+            RenderSection.bEnableCollision = false;
+            Visual->SetProcMeshSection(0, RenderSection);
+            Visual->RegisterComponent();
+            Block.Visual = Visual;
+        }
+
+        Normals.SetNumUninitialized(Count);
+        Tangents.SetNumUninitialized(Count);
+        // Architect meshes use separate face vertices. Rebuild their tangent basis
+        // after projection while keeping the source indices, UVs and materials.
+        for (int32 Triangle = 0; Triangle < Section.ProcIndexBuffer.Num(); Triangle += 3)
+        {
+            const int32 A = Section.ProcIndexBuffer[Triangle];
+            const int32 B = Section.ProcIndexBuffer[Triangle + 1];
+            const int32 C = Section.ProcIndexBuffer[Triangle + 2];
+            const FVector Normal = FVector::CrossProduct(Positions[C] - Positions[A], Positions[B] - Positions[A]).GetSafeNormal();
+            const auto& Source = Section.ProcVertexBuffer[A];
+            const FVector NativeTangent = NativeTransform.TransformVectorNoScale(Source.Tangent.TangentX);
+            FVector TangentPoint;
+            const FVector Tangent = ProjectPosition(NativeTransform.TransformPosition(Source.Position) + NativeTangent, TangentPoint)
+                ? TangentPoint - Pivot - Positions[A] : NativeTangent;
+            const FProcMeshTangent Basis(FVector::VectorPlaneProject(Tangent, Normal).GetSafeNormal(), Source.Tangent.bFlipTangentY);
+            for (int32 Vertex : {A, B, C})
+            {
+                Normals[Vertex] = Normal;
+                Tangents[Vertex] = Basis;
+            }
+        }
+        Visual->SetWorldLocation(Pivot);
+        Visual->UpdateMeshSection(0, Positions, Normals, {}, {}, Tangents);
+        Visual->SetVisibility(true);
+        Native->SetVisibility(false);
+    }
+    State->NumPresented = State->Placed.Num();
+}
+
+void UArchitectBlockWorld::RestoreNativeBlocks(const AActor& Planet)
+{
+    auto* State = Planets.Find(FObjectKey(&Planet));
+    if (!State || State->NumPresented == 0)
+    {
+        return;
+    }
+    for (const FPresentedBlock& Block : State->Placed)
+    {
+        if (auto* Visual = Block.Visual.Get())
+        {
+            Visual->SetVisibility(false);
+        }
+        if (auto* Native = Block.Native.Get())
+        {
+            Native->SetVisibility(true);
+        }
+    }
+    State->NumPresented = 0;
 }

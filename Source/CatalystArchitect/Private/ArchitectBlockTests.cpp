@@ -54,10 +54,48 @@ bool FArchitectBlocksTest::RunTest(const FString&)
     const FVector End = Lower.Center();
     TestTrue(TEXT("Confirmed sandstone blocks trace as solid"),
         World->LineTraceSingleByChannel(Hit, Origin, End, ECC_Visibility) && Blocks->IsPlacedBlock(Hit.GetActor(), *Planet));
+    AActor* Placed = Hit.GetActor();
+    if (!TestNotNull(TEXT("A confirmed brick has a native actor"), Placed))
+    {
+        return false;
+    }
+    auto* Native = CastChecked<UProceduralMeshComponent>(Placed->GetRootComponent());
+    const FVector Offset(0., 450., 300.);
+    const auto Project = [&](const FVector& Source, FVector& Out)
+    {
+        Out = Source + Offset;
+        return true;
+    };
+    Blocks->PresentBlocks(*Planet, true, Project);
+    auto* Visual = FindObject<UProceduralMeshComponent>(Placed, TEXT("ArchitectPresentedMesh"));
+    if (!TestNotNull(TEXT("The terrain chart gets a separate render mesh"), Visual))
+    {
+        return false;
+    }
+    TestTrue(TEXT("The projected brick stays eligible for rendering at distance"),
+        Visual->IsVisible() && Visual->bNeverDistanceCull && !Visual->bAllowCullDistanceVolume && !Native->IsVisible());
+    TestTrue(TEXT("The visible mesh uses the projected location"), Visual->GetComponentLocation().Equals(Lower.Center() + Offset));
+    TestTrue(TEXT("The projected mesh has no collision"), Visual->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+    TestTrue(TEXT("Native geometry still receives placement traces"),
+        Placed->GetActorLocation().Equals(Lower.Center())
+        && World->LineTraceSingleByChannel(Hit, Origin, End, ECC_Visibility) && Hit.GetActor() == Placed);
     TestTrue(TEXT("Granite material resolves for the cell above"),
         Blocks->Reserve(*Planet, FTransform::Identity, Upper, TEXT("GraniteBlock"), Granite));
     Blocks->Finish(Granite, true);
     TestTrue(TEXT("Confirmed granite occupies the cell above"), Blocks->IsOccupied(*Planet, Upper));
+    Blocks->PresentBlocks(*Planet, false, Project);
+    int32 VisibleCopies = 0;
+    for (TActorIterator<AActor> It(World); It; ++It)
+    {
+        if (auto* Copy = FindObject<UProceduralMeshComponent>(*It, TEXT("ArchitectPresentedMesh")); Copy && Copy->IsVisible())
+        {
+            ++VisibleCopies;
+        }
+    }
+    TestEqual(TEXT("A new brick joins the current chart without a camera move"), VisibleCopies, 2);
+    Blocks->RestoreNativeBlocks(*Planet);
+    TestTrue(TEXT("Natural curvature switches back to the same native brick"),
+        !Visual->IsVisible() && Native->IsVisible() && Native->bNeverDistanceCull);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectCircleBricksTest, "Catalyst.Architect.Blocks.CircleCourses",

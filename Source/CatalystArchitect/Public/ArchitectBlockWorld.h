@@ -46,6 +46,7 @@ struct FArchitectBlockTarget
     }
 };
 
+class UProceduralMeshComponent;
 struct FArchitectBrickMesh;
 using FArchitectBrickEdge = TPair<FVector, FVector>;
 
@@ -69,6 +70,11 @@ public:
         FName Definition, const FGuid& Request);
     void Finish(const FGuid& Request, bool bConfirmed);
 
+    /** Project render vertices in the active terrain chart. Collision stays in native space. */
+    void PresentBlocks(const AActor& Planet, bool bChartChanged,
+        TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition);
+    void RestoreNativeBlocks(const AActor& Planet);
+
 private:
     struct FReservation
     {
@@ -77,8 +83,15 @@ private:
         TWeakObjectPtr<AActor> Block;
         FBox Bounds;
     };
+    struct FPresentedBlock
+    {
+        TWeakObjectPtr<UProceduralMeshComponent> Native;
+        TWeakObjectPtr<UProceduralMeshComponent> Visual;
+    };
     struct FPlanetBlocks
     {
+        TArray<FPresentedBlock> Placed;
+        int32 NumPresented = 0;
         TMap<FArchitectBlockTarget, TWeakObjectPtr<AActor>> Slots;
         TMap<FObjectKey, FArchitectCircleTarget> CircleActors;
         TMap<FIntVector, TArray<TWeakObjectPtr<AActor>>> Nearby;

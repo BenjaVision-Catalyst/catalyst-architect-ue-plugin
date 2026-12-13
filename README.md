@@ -7,8 +7,10 @@ asking the host to debit the stack and gives it collision after confirmation.
 
 Placed blocks live for the local play session. The
 [Catalyst Architect server](https://github.com/BenjaVision-Catalyst/catalyst-architect)
-owns the canonical grid. Streaming meshes and persistent construction
-revisions are later stages.
+owns the canonical grid. Block visuals use ThatGame's terrain chart while
+native geometry supplies collision and placement. Blocks stay eligible for
+visibility at any distance in the supported view. Streaming meshes and
+persistent construction revisions are later stages.
 
 ## Survey control review
 
