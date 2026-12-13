@@ -12,6 +12,7 @@ struct FHaze
 {
     TArray<FVector> Vertices;
     TArray<FLinearColor> Colors;
+    TArray<int32> Indices;
 };
 
 struct FColors

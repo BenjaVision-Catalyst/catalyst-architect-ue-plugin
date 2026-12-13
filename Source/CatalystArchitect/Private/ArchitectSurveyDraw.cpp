@@ -1,5 +1,6 @@
 #include "ArchitectSurveyDraw.h"
 
+#include "Algo/Compare.h"
 #include "CanvasItem.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
@@ -15,15 +16,17 @@ constexpr double FlashPauseSeconds = .035;
 constexpr double FlashSeconds = .36;
 constexpr double PulseSeconds = 2.4;
 
-void AddTriangle(ArchitectSurveyDraw::FHaze& Haze, const FVector& A, const FVector& B, const FVector& C,
-    FLinearColor ColorA, FLinearColor ColorB, FLinearColor ColorC)
+int32 AddHazeVertex(ArchitectSurveyDraw::FHaze& Haze, const FVector& Point, FLinearColor Color)
 {
-    Haze.Vertices.Add(A);
-    Haze.Vertices.Add(B);
-    Haze.Vertices.Add(C);
-    Haze.Colors.Add(ColorA);
-    Haze.Colors.Add(ColorB);
-    Haze.Colors.Add(ColorC);
+    Haze.Colors.Add(Color);
+    return Haze.Vertices.Add(Point);
+}
+
+void AddTriangle(ArchitectSurveyDraw::FHaze& Haze, int32 A, int32 B, int32 C)
+{
+    Haze.Indices.Add(A);
+    Haze.Indices.Add(B);
+    Haze.Indices.Add(C);
 }
 
 void DrawArc(UCanvas& Canvas, FVector2D Centre, double Radius, double FirstAngle, double Sweep, FLinearColor Color)
@@ -74,47 +77,62 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
     {
         return;
     }
-    const double GlowCm = GlowScale * 18.;
-    const FLinearColor NearColor = Color.CopyWithNewOpacity(Opacity * Color.A);
+    const bool bCircle = Guide.Shape == EArchitectSurveyShape::Circle;
+    const double GuideSpanCm = FVector::Distance(Guide.Anchor, Guide.Edge);
+    const double CoreCm = GlowScale * 18.;
+    // Keep the soft outer edges in place during the brief flash at the trace.
+    constexpr double HalfHeightCm = 95.;
+    const float FillOpacity = FMath::Min(.24f * Opacity, .045f);
+    const float EdgeOpacity = 1.55f * FillOpacity;
+    const double Offsets[] = {-HalfHeightCm, -76., -49., -CoreCm, 0., CoreCm, 49., 76., HalfHeightCm};
+    const float Intensities[] = {0.f, EdgeOpacity, FillOpacity, FillOpacity, Opacity,
+        FillOpacity, FillOpacity, EdgeOpacity, 0.f};
     const FLinearColor ClearColor = Color.CopyWithNewOpacity(0.f);
-    const FVector Mount = MountPoint ? Project(*MountPoint) : FVector::ZeroVector;
-    const int32 Segments = Guide.TraceSegments();
+    // The mounting beam only hints at the emitter. The guide surface carries the shape.
+    const int32 Emitter = MountPoint
+        ? AddHazeVertex(Haze, Project(*MountPoint), Color.CopyWithNewOpacity(.012f * Color.A)) : INDEX_NONE;
+    const int32 Segments = bCircle ? Guide.TraceSegments() : FMath::Max(4, Guide.TraceSegments());
     FCanvasTriangleItem Trace(FVector2D::ZeroVector, FVector2D::ZeroVector, FVector2D::ZeroVector, GWhiteTexture);
     Trace.BlendMode = SE_BLEND_Translucent;
     Trace.TriangleList.Reset(2 * Segments);
 
-    FVector Previous;
     FVector PreviousScreen;
-    FVector PreviousEdges[2];
+    int32 PreviousRow = INDEX_NONE;
+    int32 PreviousBeamVertex = INDEX_NONE;
     for (int32 Index = 0; Index <= Segments; ++Index)
     {
-        const FVector Point = Guide.TracePoint(double(Index) / Segments);
+        const double Fraction = double(Index) / Segments;
+        const FVector Point = Guide.TracePoint(Fraction);
         const FVector Centre = Project(Point);
         const FVector Screen = Canvas.Project(Centre, true);
-        if (Opacity > 0.f)
+        const FVector Axial = Guide.GlowDirection(Point);
+        const float EndFade = bCircle ? 1.f : FMath::Lerp(.25f, 1.f,
+            FMath::SmoothStep(0., 50., GuideSpanCm * FMath::Min(Fraction, 1. - Fraction)));
+        const int32 Row = Haze.Vertices.Num();
+        for (int32 Band = 0; Band < UE_ARRAY_COUNT(Offsets); ++Band)
         {
-            const FVector GlowOffset = Guide.GlowDirection(Point) * GlowCm;
-            const FVector Edges[] = {Project(Point + GlowOffset), Project(Point - GlowOffset)};
-            if (Index > 0)
-            {
-                for (int32 Side = 0; Side < UE_ARRAY_COUNT(Edges); ++Side)
-                {
-                    AddTriangle(Haze, Previous, Centre, Edges[Side], NearColor, NearColor, ClearColor);
-                    AddTriangle(Haze, Previous, Edges[Side], PreviousEdges[Side], NearColor, ClearColor, ClearColor);
-                }
-                if (MountPoint)
-                {
-                    AddTriangle(Haze, Mount, Previous, Centre, Color.CopyWithNewOpacity(.04f * Color.A), ClearColor, ClearColor);
-                }
-            }
-            PreviousEdges[0] = Edges[0];
-            PreviousEdges[1] = Edges[1];
+            const FVector Projected = Offsets[Band] == 0. ? Centre : Project(Point + Axial * Offsets[Band]);
+            AddHazeVertex(Haze, Projected, Color.CopyWithNewOpacity(Intensities[Band] * EndFade * Color.A));
         }
-        if (Index > 0)
+        if (PreviousRow != INDEX_NONE)
         {
+            for (int32 Band = 1; Band < UE_ARRAY_COUNT(Offsets); ++Band)
+            {
+                AddTriangle(Haze, PreviousRow + Band - 1, Row + Band - 1, Row + Band);
+                AddTriangle(Haze, PreviousRow + Band - 1, Row + Band, PreviousRow + Band);
+            }
             AddTraceSegment(Trace.TriangleList, PreviousScreen, Screen, Color);
         }
-        Previous = Centre;
+        if (Emitter != INDEX_NONE)
+        {
+            const int32 BeamVertex = AddHazeVertex(Haze, Centre, ClearColor);
+            if (PreviousBeamVertex != INDEX_NONE)
+            {
+                AddTriangle(Haze, Emitter, PreviousBeamVertex, BeamVertex);
+            }
+            PreviousBeamVertex = BeamVertex;
+        }
+        PreviousRow = Row;
         PreviousScreen = Screen;
     }
     if (!Trace.TriangleList.IsEmpty())
@@ -244,19 +262,14 @@ AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haz
     }
     Mesh->SetWorldLocation(Origin);
     const auto* Section = Mesh->GetProcMeshSection(0);
-    if (Section && Section->ProcVertexBuffer.Num() == Haze.Vertices.Num())
+    if (Section && Section->ProcVertexBuffer.Num() == Haze.Vertices.Num()
+        && Algo::Compare(Section->ProcIndexBuffer, Haze.Indices))
     {
         Mesh->UpdateMeshSection_LinearColor(0, Haze.Vertices, {}, {}, Haze.Colors, {}, false);
     }
     else
     {
-        TArray<int32> Indices;
-        Indices.Reserve(Haze.Vertices.Num());
-        for (int32 Index = 0; Index < Haze.Vertices.Num(); ++Index)
-        {
-            Indices.Add(Index);
-        }
-        Mesh->CreateMeshSection_LinearColor(0, Haze.Vertices, Indices, {}, {}, Haze.Colors, {}, false, false);
+        Mesh->CreateMeshSection_LinearColor(0, Haze.Vertices, Haze.Indices, {}, {}, Haze.Colors, {}, false, false);
     }
     if (Actor->IsHidden())
     {
