@@ -112,6 +112,33 @@ bool FArchitectSurveyTest::RunTest(const FString&)
         && Shot.Guides[1].Guide.Edge.Equals(Circle.Edge)
         && Frame.TransformPosition(Shot.MountPoint).Equals(Mount.ImpactPoint));
     TestTrue(TEXT("Only a successful shot clears the set"), Survey.GetLockedGuides().IsEmpty());
+    FArchitectSurveySession Measurement;
+    Measurement.SetAiming(true, Foot);
+    Measurement.SelectShape({1., 0.});
+    Measurement.UpdatePreview(Foot, RimAim);
+    if (!TestTrue(TEXT("Radius mode creates a circle"), Measurement.GetPreview().IsSet()))
+    {
+        return false;
+    }
+    const auto RadiusGuide = *Measurement.GetPreview();
+    Measurement.ToggleCircleMeasure();
+    Measurement.UpdatePreview(Foot, RimAim);
+    if (!TestTrue(TEXT("Triangle switches the new draft to diameter"), Measurement.GetPreview().IsSet()
+        && Measurement.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter))
+    {
+        return false;
+    }
+    const auto DiameterGuide = *Measurement.GetPreview();
+    TestTrue(TEXT("Diameter uses the foot cell and the snapped target as opposite rim points"),
+        DiameterGuide.AimOrigin().Equals(RadiusGuide.Anchor) && DiameterGuide.Edge.Equals(RadiusGuide.Edge)
+        && DiameterGuide.TracePoint(.5).Equals(RadiusGuide.Anchor));
+    TestTrue(TEXT("The same measured span gives half the radius in diameter mode"),
+        FMath::IsNearlyEqual(DiameterGuide.SizeCm(), RadiusGuide.SizeCm())
+        && FMath::IsNearlyEqual(FVector::Distance(DiameterGuide.Anchor, DiameterGuide.Edge) * 2., RadiusGuide.SizeCm()));
+    Measurement.SetAiming(false, Foot);
+    Measurement.ToggleCircleMeasure();
+    TestTrue(TEXT("Triangle outside aim leaves the measurement mode alone"),
+        Measurement.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter);
     return true;
 }
 
@@ -231,6 +258,17 @@ bool FArchitectSurveyReticleTest::RunTest(const FString&)
     TestNull(TEXT("Looking away leaves the cursor selection alone"),
         ArchitectSurveyDraw::PickGuide(Survey, ToScreen, FVector2D(-10000., -10000.), 12.));
     TestTrue(TEXT("Picking never changes the selected shape"), Survey.GetShape() == EArchitectSurveyShape::Circle);
+    TestTrue(TEXT("Cross selects a mounted guide and adopts its shape"),
+        Survey.SelectGuide(Plane.Id) && Survey.GetSelectedGuideId() == Plane.Id
+        && Survey.GetShape() == EArchitectSurveyShape::SinglePlane);
+    Survey.UpdatePreview(Foot, FVector::ZeroVector);
+    TestTrue(TEXT("Looking away leaves the selected geometry as the cursor"),
+        Survey.GetPreview() && Survey.GetPreview()->Edge == Plane.Guide.Edge && !Survey.CanSetPreview());
+    TestTrue(TEXT("Cross again releases the selected guide without removing it"),
+        Survey.SelectGuide(Plane.Id) && !Survey.GetSelectedGuideId().IsValid() && Survey.HasGuides());
+    TestTrue(TEXT("Cross can select a locked draft as well"), Survey.SelectGuide(Circle.Id));
+    Survey.SelectShape({-1., 0.});
+    TestFalse(TEXT("Choosing another shape releases the pinned cursor"), Survey.GetSelectedGuideId().IsValid());
     TestNull(TEXT("A stroke behind the camera cannot be pointed to"),
         ArchitectSurveyDraw::PickGuide(Survey, [](const FVector& Point) { return FVector(Point.Y, Point.Z, 0.); }, PlanePoint, 12.));
     Survey.UpdatePreview(Foot, FVector::ZeroVector);

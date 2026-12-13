@@ -10,17 +10,27 @@ enum class EArchitectSurveyShape : uint8
     Circle
 };
 
-/** Body-fixed guide geometry. Edge is the plane endpoint or the first point on the circle. */
+enum class EArchitectSurveyMeasure : uint8
+{
+    Radius,
+    Diameter
+};
+
+/** Body-fixed guide geometry. Anchor is the circle centre and Edge its first rim point. */
 struct CATALYSTARCHITECT_API FArchitectSurveyGuide
 {
     EArchitectSurveyShape Shape;
     FVector Anchor;
     FVector Edge;
     FVector Normal;
+    EArchitectSurveyMeasure Measure = EArchitectSurveyMeasure::Radius;
 
     static TOptional<FArchitectSurveyGuide> FromAim(EArchitectSurveyShape Shape,
-        const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees);
+        const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees,
+        EArchitectSurveyMeasure Measure = EArchitectSurveyMeasure::Radius);
 
+    FVector AimOrigin() const { return Measure == EArchitectSurveyMeasure::Diameter ? Anchor * 2. - Edge : Anchor; }
+    double SizeCm() const { return FVector::Distance(AimOrigin(), Edge); }
     FVector TracePoint(double Fraction) const;
     FVector GlowDirection(const FVector& TracePoint) const;
     int32 TraceSegments() const;
@@ -61,6 +71,9 @@ class CATALYSTARCHITECT_API FArchitectSurveySession
 public:
     void SetAiming(bool bAim, const FArchitectCell& FootCell);
     void SelectShape(FVector2D Stick);
+    bool SelectGuide(const FGuid& Id);
+    void ClearSelection();
+    void ToggleCircleMeasure();
     void UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim);
     /** Samples the reticle ray in the body frame after undoing the rendered chart. */
     void UpdateCirclePreviewFromReticle(const FArchitectCell& FootCell, const FVector& BodySurfaceAim,
@@ -75,6 +88,8 @@ public:
 
     bool IsAiming() const { return AimAnchor.IsSet(); }
     EArchitectSurveyShape GetShape() const { return Shape; }
+    EArchitectSurveyMeasure GetCircleMeasure() const { return CircleMeasure; }
+    const FGuid& GetSelectedGuideId() const { return SelectedGuideId; }
     const TOptional<FArchitectSurveyGuide>& GetPreview() const { return Preview; }
     TConstArrayView<FArchitectSurveySetGuide> GetLockedGuides() const { return Locked; }
     TConstArrayView<FArchitectSurveyProjection> GetProjections() const { return Projections; }
@@ -83,8 +98,11 @@ public:
 
 private:
     bool RemoveGuide(const FGuid& Id);
+    const FArchitectSurveySetGuide* FindGuide(const FGuid& Id) const;
 
     EArchitectSurveyShape Shape = EArchitectSurveyShape::SinglePlane;
+    EArchitectSurveyMeasure CircleMeasure = EArchitectSurveyMeasure::Radius;
+    FGuid SelectedGuideId;
     double CircleTiltDegrees = 0.;
     TOptional<FArchitectCell> AimAnchor;
     TOptional<FArchitectSurveyGuide> Preview;

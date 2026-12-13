@@ -21,7 +21,7 @@ FVector CellTop(const FArchitectCell& Cell)
 }
 
 TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurveyShape Shape,
-    const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees)
+    const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees, EArchitectSurveyMeasure Measure)
 {
     if (FootCell.RadiusMeters <= 0 || BodyAim.ContainsNaN() || BodyAim.IsNearlyZero()
         || !FMath::IsFinite(CircleTiltDegrees))
@@ -58,7 +58,9 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
         {
             return {};
         }
-        return FArchitectSurveyGuide{Shape, Anchor, RimDirection * (Offset / Alignment), Normal};
+        const FVector Edge = RimDirection * (Offset / Alignment);
+        const FVector Centre = Measure == EArchitectSurveyMeasure::Diameter ? (Anchor + Edge) * .5 : Anchor;
+        return FArchitectSurveyGuide{Shape, Centre, Edge, Normal, Measure};
     }
 
     FArchitectCell RowEnd = AimCell;
@@ -137,25 +139,101 @@ void FArchitectSurveySession::SelectShape(FVector2D Stick)
     // The two radial options sit to the left and right of the reticle.
     if (IsAiming() && FMath::Abs(Stick.X) >= StickDeadZone && FMath::Abs(Stick.X) >= FMath::Abs(Stick.Y))
     {
-        Shape = Stick.X < 0. ? EArchitectSurveyShape::SinglePlane : EArchitectSurveyShape::Circle;
+        const auto Choice = Stick.X < 0. ? EArchitectSurveyShape::SinglePlane : EArchitectSurveyShape::Circle;
+        if (Choice != Shape)
+        {
+            ClearSelection();
+            Shape = Choice;
+        }
+    }
+}
+
+const FArchitectSurveySetGuide* FArchitectSurveySession::FindGuide(const FGuid& Id) const
+{
+    const auto Matches = [&](const FArchitectSurveySetGuide& Guide) { return Guide.Id == Id; };
+    if (const auto* Set = Locked.FindByPredicate(Matches))
+    {
+        return Set;
+    }
+    for (const auto& Projection : Projections)
+    {
+        if (const auto* Set = Projection.Guides.FindByPredicate(Matches))
+        {
+            return Set;
+        }
+    }
+    return nullptr;
+}
+
+bool FArchitectSurveySession::SelectGuide(const FGuid& Id)
+{
+    if (!IsAiming())
+    {
+        return false;
+    }
+    if (!Id.IsValid() || Id == SelectedGuideId)
+    {
+        const bool bChanged = SelectedGuideId.IsValid();
+        ClearSelection();
+        return bChanged;
+    }
+    if (const auto* Set = FindGuide(Id))
+    {
+        SelectedGuideId = Id;
+        Preview = Set->Guide;
+        Shape = Set->Guide.Shape;
+        if (Shape == EArchitectSurveyShape::Circle)
+        {
+            CircleMeasure = Set->Guide.Measure;
+        }
+        return true;
+    }
+    return false;
+}
+
+void FArchitectSurveySession::ClearSelection()
+{
+    if (SelectedGuideId.IsValid())
+    {
+        SelectedGuideId.Invalidate();
+        Preview.Reset();
+    }
+}
+
+void FArchitectSurveySession::ToggleCircleMeasure()
+{
+    if (IsAiming() && Shape == EArchitectSurveyShape::Circle)
+    {
+        ClearSelection();
+        Preview.Reset();
+        CircleMeasure = CircleMeasure == EArchitectSurveyMeasure::Radius
+            ? EArchitectSurveyMeasure::Diameter : EArchitectSurveyMeasure::Radius;
     }
 }
 
 void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim)
 {
-    Preview = FArchitectSurveyGuide::FromAim(Shape, AimAnchor ? *AimAnchor : FootCell, BodyAim, CircleTiltDegrees);
+    if (!SelectedGuideId.IsValid())
+    {
+        Preview = FArchitectSurveyGuide::FromAim(Shape, AimAnchor ? *AimAnchor : FootCell, BodyAim,
+            CircleTiltDegrees, CircleMeasure);
+    }
 }
 
 void FArchitectSurveySession::UpdateCirclePreviewFromReticle(const FArchitectCell& FootCell,
     const FVector& BodySurfaceAim, TFunctionRef<FVector(double)> BodyPointAt, double RayLengthCm)
 {
+    if (SelectedGuideId.IsValid())
+    {
+        return;
+    }
     const FArchitectCell& AnchorCell = AimAnchor ? *AimAnchor : FootCell;
     const FVector Anchor = CellTop(AnchorCell);
     FVector Normal = Anchor.GetSafeNormal();
     if (!FMath::IsNearlyZero(CircleTiltDegrees))
     {
         const auto Tilted = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle,
-            AnchorCell, BodySurfaceAim, CircleTiltDegrees);
+            AnchorCell, BodySurfaceAim, CircleTiltDegrees, CircleMeasure);
         if (!Tilted)
         {
             Preview.Reset();
@@ -197,13 +275,14 @@ void FArchitectSurveySession::UpdateCirclePreviewFromReticle(const FArchitectCel
             }
             const FVector Aim = BodyPointAt((Near + Far) * .5);
             const auto Candidate = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle,
-                AnchorCell, Aim, CircleTiltDegrees);
+                AnchorCell, Aim, CircleTiltDegrees, CircleMeasure);
             if (Candidate && Preview && Preview->Shape == EArchitectSurveyShape::Circle
-                && Preview->Anchor == Anchor && FVector::DotProduct(Preview->Normal, Normal) > .9998)
+                && Preview->Measure == CircleMeasure && Preview->AimOrigin().Equals(Anchor)
+                && FVector::DotProduct(Preview->Normal, Normal) > .9998)
             {
                 const double AimedRadius = FVector::VectorPlaneProject(Aim - Anchor, Normal).Length();
-                const double CurrentError = FMath::Abs(FVector::Distance(Preview->Edge, Anchor) - AimedRadius);
-                const double CandidateError = FMath::Abs(FVector::Distance(Candidate->Edge, Anchor) - AimedRadius);
+                const double CurrentError = FMath::Abs(Preview->SizeCm() - AimedRadius);
+                const double CandidateError = FMath::Abs(Candidate->SizeCm() - AimedRadius);
                 // Require a small improvement to avoid flicker at a grid boundary.
                 constexpr double RadiusSwitchMarginCm = 2.;
                 if (CurrentError <= CandidateError + RadiusSwitchMarginCm)
@@ -235,7 +314,7 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
     if (bPressed)
     {
         SquareStarted = Now;
-        SquareTargetId = PointedGuideId;
+        SquareTargetId = PointedGuideId.IsValid() ? PointedGuideId : SelectedGuideId;
         if (!SquareTargetId.IsValid() && CanSetPreview())
         {
             SquareGuide = Preview;
@@ -252,6 +331,7 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
         {
             return EArchitectSurveyEdit::None;
         }
+        ClearSelection();
         Locked.Reset();
         Projections.Reset();
         return EArchitectSurveyEdit::Cleared;
@@ -296,7 +376,7 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
         {
             const auto& Guide = Set.Guide;
             if (Guide.Shape != EArchitectSurveyShape::Circle
-                || FVector::DotProduct(Guide.Normal, Guide.Anchor.GetSafeNormal()) < MinimumLevelAlignment)
+                || FVector::DotProduct(Guide.Normal, Guide.AimOrigin().GetSafeNormal()) < MinimumLevelAlignment)
             {
                 continue;
             }
@@ -328,7 +408,7 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
 
 bool FArchitectSurveySession::CanSetPreview() const
 {
-    return Preview && !HasMatchingGuide(Locked, *Preview)
+    return !SelectedGuideId.IsValid() && Preview && !HasMatchingGuide(Locked, *Preview)
         && !Projections.ContainsByPredicate([&](const FArchitectSurveyProjection& Projection)
         {
             return HasMatchingGuide(Projection.Guides, *Preview);
@@ -337,6 +417,10 @@ bool FArchitectSurveySession::CanSetPreview() const
 
 bool FArchitectSurveySession::RemoveGuide(const FGuid& Id)
 {
+    if (SelectedGuideId == Id)
+    {
+        ClearSelection();
+    }
     const auto HasId = [&](const FArchitectSurveySetGuide& Guide) { return Guide.Id == Id; };
     const int32 LockedIndex = Locked.IndexOfByPredicate(HasId);
     if (LockedIndex != INDEX_NONE)

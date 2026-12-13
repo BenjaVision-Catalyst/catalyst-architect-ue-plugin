@@ -23,8 +23,10 @@ its current step until the reticle is closer to the next one. The anchor's
 radial course determines the grid resolution. R2 uses the surface hit to
 mount the projector.
 
-Tap Square while equipped to set the preview or remove the guide under the
-reticle. Holding Square for two seconds clears the locked and mounted guides
+Tap Square while equipped to set the preview or remove the guide at the
+cursor. While aiming, Cross pins the guide under the reticle as the cursor.
+Press Cross again to release it. With Circle active, Triangle switches
+between sizing from centre to rim and sizing from rim to rim. Holding Square for two seconds clears the locked and mounted guides
 on the current planet. A valid mount stores its mounting point separately
 from the guide.
 
