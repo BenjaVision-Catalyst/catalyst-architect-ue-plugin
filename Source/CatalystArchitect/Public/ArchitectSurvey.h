@@ -23,7 +23,7 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     FVector Anchor;
     FVector Edge;
     FVector Normal;
-    int32 RadiusGridUnits = 0;
+    int32 AnchorToEdgeGridUnits = 0;
 
     static TOptional<FArchitectSurveyGuide> FromAim(EArchitectSurveyShape Shape,
         const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees);
@@ -31,7 +31,8 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     double RadiusCm() const { return FVector::Distance(Anchor, Edge); }
     int32 GridUnits(EArchitectSurveyMeasure Measure) const
     {
-        return Measure == EArchitectSurveyMeasure::Diameter ? 2 * RadiusGridUnits : RadiusGridUnits;
+        return Shape == EArchitectSurveyShape::Circle && Measure == EArchitectSurveyMeasure::Diameter
+            ? 2 * AnchorToEdgeGridUnits : AnchorToEdgeGridUnits;
     }
     FVector TracePoint(double Fraction) const;
     FVector GlowDirection(const FVector& TracePoint) const;

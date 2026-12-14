@@ -77,7 +77,7 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
     const FVector Edge = CellTop(RowEnd);
     const FVector Normal = FVector::CrossProduct(Up, Edge.GetSafeNormal()).GetSafeNormal();
     return Normal.IsNearlyZero() ? TOptional<FArchitectSurveyGuide>()
-        : TOptional<FArchitectSurveyGuide>(FArchitectSurveyGuide{Shape, Anchor, Edge, Normal});
+        : TOptional<FArchitectSurveyGuide>(FArchitectSurveyGuide{Shape, Anchor, Edge, Normal, FootCell.ColumnStepsTo(RowEnd)});
 }
 
 FVector FArchitectSurveyGuide::TracePoint(double Fraction) const

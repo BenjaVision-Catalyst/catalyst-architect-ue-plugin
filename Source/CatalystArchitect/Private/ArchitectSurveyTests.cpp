@@ -42,6 +42,11 @@ bool FArchitectSurveyTest::RunTest(const FString&)
     TestFalse(TEXT("A plane with the opposite anchor is a different guide"), Plane.Overlaps(ReversePlane));
     const FArchitectCell PlaneEnd = FArchitectCell::At(Plane.Edge.GetSafeNormal() * 100050.);
     TestEqual(TEXT("The endpoint stays in the foot cell's row"), PlaneEnd.V, Foot.V);
+    const int32 PlaneLength = FMath::Abs(PlaneEnd.U - Foot.U);
+    TestTrue(TEXT("The line shows the number of steps to its snapped endpoint"),
+        PlaneLength > 0 && Plane.GridUnits(EArchitectSurveyMeasure::Radius) == PlaneLength);
+    TestEqual(TEXT("Circle diameter mode does not double the line's length"),
+        Plane.GridUnits(EArchitectSurveyMeasure::Diameter), PlaneLength);
     TestTrue(TEXT("The midpoint stays on the same radial course"),
         FMath::IsNearlyEqual(Plane.TracePoint(.5).Length(), Plane.Anchor.Length()));
     TestTrue(TEXT("The plane's glow extends vertically in the plane"),
@@ -305,7 +310,7 @@ bool FArchitectSurveyReticleTest::RunTest(const FString&)
     Survey.ToggleCircleMeasure();
     TestTrue(TEXT("A pinned guide can be measured across its diameter while it stays selected"),
         Survey.GetSelectedGuideId() == Circle.Id && Survey.GetPreview()
-        && Survey.GetPreview()->GridUnits(Survey.GetCircleMeasure()) == 2 * Circle.Guide.RadiusGridUnits);
+        && Survey.GetPreview()->GridUnits(Survey.GetCircleMeasure()) == 2 * Circle.Guide.AnchorToEdgeGridUnits);
     Survey.SelectShape({-1., 0.});
     TestFalse(TEXT("Choosing another shape releases the pinned cursor"), Survey.GetSelectedGuideId().IsValid());
     TestNull(TEXT("A stroke behind the camera cannot be pointed to"),
@@ -345,13 +350,13 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
         FromNextColumn && !FromNextColumn->Edge.Equals(Draft.Guide.Edge, 50.)
         && FromNextColumn->Edge.GetSafeNormal().Equals(NextColumn.GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
     TestTrue(TEXT("Only a new column changes the measured span"),
-        FromSameColumn && FromNextColumn && FromSameColumn->RadiusGridUnits == Draft.Guide.RadiusGridUnits
-        && FromNextColumn->RadiusGridUnits == Draft.Guide.RadiusGridUnits + 1);
+        FromSameColumn && FromNextColumn && FromSameColumn->AnchorToEdgeGridUnits == Draft.Guide.AnchorToEdgeGridUnits
+        && FromNextColumn->AnchorToEdgeGridUnits == Draft.Guide.AnchorToEdgeGridUnits + 1);
     const int32 RowCount = FArchitectCell::Resolution(Foot.RadiusMeters);
     const FArchitectCell SeamStart{0, Foot.RadiusMeters, RowCount - 1, RowCount / 2};
     const FArchitectCell SeamEnd{2, Foot.RadiusMeters, 0, RowCount / 2};
     const auto AcrossSeam = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, SeamStart, SeamEnd.Center(), 0.);
-    TestTrue(TEXT("The next column is one unit across a cube-face seam"), AcrossSeam && AcrossSeam->RadiusGridUnits == 1
+    TestTrue(TEXT("The next column is one unit across a cube-face seam"), AcrossSeam && AcrossSeam->AnchorToEdgeGridUnits == 1
         && SeamEnd.ColumnStepsTo(SeamStart) == 1
         && AcrossSeam->Edge.GetSafeNormal().Equals(SeamEnd.Center().GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
     const auto FourColumnGuide = [](int32 Layer)
@@ -364,7 +369,7 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     const auto BelowSplit = FourColumnGuide(1365);
     const auto AboveSplit = FourColumnGuide(1366);
     TestTrue(TEXT("Four grid units keep the same reading when the physical width changes at subdivision"),
-        BelowSplit && AboveSplit && BelowSplit->RadiusGridUnits == 4 && AboveSplit->RadiusGridUnits == 4
+        BelowSplit && AboveSplit && BelowSplit->AnchorToEdgeGridUnits == 4 && AboveSplit->AnchorToEdgeGridUnits == 4
         && AboveSplit->RadiusCm() < BelowSplit->RadiusCm() * .6);
     const FVector AnchorTop = Foot.Point(Foot.U + .5, Foot.V + .5, 100. * (Foot.RadiusMeters + 1.));
     TestTrue(TEXT("The centre snaps to the exact top of the foot cell"),
