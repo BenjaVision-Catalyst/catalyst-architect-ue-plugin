@@ -16,9 +16,9 @@ persistent construction revisions are later stages.
 
 `FArchitectSurveySession` holds the body-fixed preview and locked set. An
 aim session fixes the foot cell. The radial uses left for Single Plane and
-right for Circle. The centre snaps to the top centre of the foot cell. The
+right for Circle. The anchor snaps to the top centre of the foot cell. The
 far rim and first brick seam snap to the centreline of the planet-grid
-column where the reticle ray crosses the guide plane. The radius stays on
+column where the reticle ray crosses the guide plane. The circle stays on
 its current step until the reticle is closer to the next one. The anchor's
 radial course determines the grid resolution. While aiming, R2 fires a
 marker carrying the locked guides. It activates the guides when its spike
@@ -27,8 +27,10 @@ attaches to terrain or construction. A missed shot leaves the guides locked.
 Tap Square while equipped to set the preview or remove the guide at the
 cursor. Cross pins the guide under the reticle. Point at the same guide and
 press Cross again to release it. While aiming with Circle active, Triangle
-switches the same circle's readout between centre-to-rim radius and rim-to-rim
-diameter. Single Plane shows the length from the anchor to the snapped endpoint.
+changes where the circle starts. Radius puts the centre at the foot anchor.
+Diameter puts the near rim at the foot anchor, with the centre halfway to the
+aimed rim. The readout keeps the number of steps between the two snapped points
+in either mode. Single Plane shows the length from the anchor to the snapped endpoint.
 The upper-right reticle indicator counts whole column steps on the anchor's
 radial layer. A diagonal step counts as one. The far rim snaps to the
 column centreline, so the same count can span a different physical width

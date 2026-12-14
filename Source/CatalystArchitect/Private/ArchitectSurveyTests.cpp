@@ -44,9 +44,11 @@ bool FArchitectSurveyTest::RunTest(const FString&)
     TestEqual(TEXT("The endpoint stays in the foot cell's row"), PlaneEnd.V, Foot.V);
     const int32 PlaneLength = FMath::Abs(PlaneEnd.U - Foot.U);
     TestTrue(TEXT("The line shows the number of steps to its snapped endpoint"),
-        PlaneLength > 0 && Plane.GridUnits(EArchitectSurveyMeasure::Radius) == PlaneLength);
-    TestEqual(TEXT("Circle diameter mode does not double the line's length"),
-        Plane.GridUnits(EArchitectSurveyMeasure::Diameter), PlaneLength);
+        PlaneLength > 0 && Plane.GridUnits == PlaneLength);
+    const auto PlaneInDiameterMode = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::SinglePlane,
+        Foot, Target, 0., EArchitectSurveyMeasure::Diameter);
+    TestTrue(TEXT("Circle diameter mode does not change the line's length"),
+        PlaneInDiameterMode && PlaneInDiameterMode->GridUnits == PlaneLength);
     TestTrue(TEXT("The midpoint stays on the same radial course"),
         FMath::IsNearlyEqual(Plane.TracePoint(.5).Length(), Plane.Anchor.Length()));
     TestTrue(TEXT("The plane's glow extends vertically in the plane"),
@@ -141,27 +143,28 @@ bool FArchitectSurveyTest::RunTest(const FString&)
     FArchitectSurveySession Measurement;
     Measurement.SetAiming(true, Foot);
     Measurement.SelectShape({1., 0.});
-    Measurement.UpdatePreview(Foot, RimAim);
+    const FArchitectCell ThreeColumnsAway{Foot.Face, Foot.RadiusMeters, Foot.U + 3, Foot.V};
+    Measurement.UpdatePreview(Foot, ThreeColumnsAway.Center());
     if (!TestTrue(TEXT("Radius mode creates a circle"), Measurement.GetPreview().IsSet()))
     {
         return false;
     }
     const auto CircleBeforeToggle = *Measurement.GetPreview();
-    const int32 RadiusUnits = CircleBeforeToggle.GridUnits(Measurement.GetCircleMeasure());
     Measurement.ToggleCircleMeasure();
-    Measurement.UpdatePreview(Foot, RimAim);
+    Measurement.UpdatePreview(Foot, ThreeColumnsAway.Center());
     if (!TestTrue(TEXT("Triangle switches the new draft to diameter"), Measurement.GetPreview().IsSet()
         && Measurement.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter))
     {
         return false;
     }
     const auto& CircleAfterToggle = *Measurement.GetPreview();
-    TestTrue(TEXT("Diameter reports twice the radius in whole grid units"),
-        RadiusUnits > 0 && CircleAfterToggle.GridUnits(Measurement.GetCircleMeasure()) == 2 * RadiusUnits);
-    TestTrue(TEXT("The measurement toggle preserves both sides of the snapped circle"),
-        CircleAfterToggle.Anchor.Equals(CircleBeforeToggle.Anchor)
+    TestTrue(TEXT("The readout counts the snapped span as a three-unit radius or a three-unit diameter"),
+        CircleBeforeToggle.GridUnits == 3 && CircleAfterToggle.GridUnits == 3);
+    TestTrue(TEXT("Diameter turns the foot centre into the opposite rim with the aimed rim fixed"),
+        CircleAfterToggle.Anchor.Equals((CircleBeforeToggle.Anchor + CircleBeforeToggle.Edge) * .5)
         && CircleAfterToggle.Edge.Equals(CircleBeforeToggle.Edge)
-        && CircleAfterToggle.TracePoint(.5).Equals(CircleBeforeToggle.TracePoint(.5)));
+        && CircleAfterToggle.TracePoint(.5).Equals(CircleBeforeToggle.Anchor)
+        && FMath::IsNearlyEqual(CircleAfterToggle.RadiusCm(), CircleBeforeToggle.RadiusCm() * .5));
     Measurement.SetAiming(false, Foot);
     Measurement.ToggleCircleMeasure();
     TestTrue(TEXT("Triangle outside aim leaves the measurement mode alone"),
@@ -306,11 +309,14 @@ bool FArchitectSurveyReticleTest::RunTest(const FString&)
     TestTrue(TEXT("Cross again releases the selected guide without removing it"),
         Survey.SelectGuide(Plane.Id) && !Survey.GetSelectedGuideId().IsValid() && Survey.HasGuides());
     TestTrue(TEXT("Cross can select a locked draft as well"), Survey.SelectGuide(Circle.Id));
+    const FVector LockedCentre = Circle.Guide.Anchor;
     Survey.SetAiming(true, Foot);
     Survey.ToggleCircleMeasure();
-    TestTrue(TEXT("A pinned guide can be measured across its diameter while it stays selected"),
-        Survey.GetSelectedGuideId() == Circle.Id && Survey.GetPreview()
-        && Survey.GetPreview()->GridUnits(Survey.GetCircleMeasure()) == 2 * Circle.Guide.AnchorToEdgeGridUnits);
+    TestTrue(TEXT("Changing modes starts a new cursor with the locked guide intact"),
+        !Survey.GetSelectedGuideId().IsValid() && Survey.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter
+        && Survey.GetLockedGuides().Num() == 1 && Circle.Guide.Anchor.Equals(LockedCentre));
+    TestTrue(TEXT("Cross restores the selected circle's placement mode"), Survey.SelectGuide(Circle.Id)
+        && Survey.GetCircleMeasure() == EArchitectSurveyMeasure::Radius);
     Survey.SelectShape({-1., 0.});
     TestFalse(TEXT("Choosing another shape releases the pinned cursor"), Survey.GetSelectedGuideId().IsValid());
     TestNull(TEXT("A stroke behind the camera cannot be pointed to"),
@@ -350,13 +356,13 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
         FromNextColumn && !FromNextColumn->Edge.Equals(Draft.Guide.Edge, 50.)
         && FromNextColumn->Edge.GetSafeNormal().Equals(NextColumn.GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
     TestTrue(TEXT("Only a new column changes the measured span"),
-        FromSameColumn && FromNextColumn && FromSameColumn->AnchorToEdgeGridUnits == Draft.Guide.AnchorToEdgeGridUnits
-        && FromNextColumn->AnchorToEdgeGridUnits == Draft.Guide.AnchorToEdgeGridUnits + 1);
+        FromSameColumn && FromNextColumn && FromSameColumn->GridUnits == Draft.Guide.GridUnits
+        && FromNextColumn->GridUnits == Draft.Guide.GridUnits + 1);
     const int32 RowCount = FArchitectCell::Resolution(Foot.RadiusMeters);
     const FArchitectCell SeamStart{0, Foot.RadiusMeters, RowCount - 1, RowCount / 2};
     const FArchitectCell SeamEnd{2, Foot.RadiusMeters, 0, RowCount / 2};
     const auto AcrossSeam = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, SeamStart, SeamEnd.Center(), 0.);
-    TestTrue(TEXT("The next column is one unit across a cube-face seam"), AcrossSeam && AcrossSeam->AnchorToEdgeGridUnits == 1
+    TestTrue(TEXT("The next column is one unit across a cube-face seam"), AcrossSeam && AcrossSeam->GridUnits == 1
         && SeamEnd.ColumnStepsTo(SeamStart) == 1
         && AcrossSeam->Edge.GetSafeNormal().Equals(SeamEnd.Center().GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
     const auto FourColumnGuide = [](int32 Layer)
@@ -369,7 +375,7 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     const auto BelowSplit = FourColumnGuide(1365);
     const auto AboveSplit = FourColumnGuide(1366);
     TestTrue(TEXT("Four grid units keep the same reading when the physical width changes at subdivision"),
-        BelowSplit && AboveSplit && BelowSplit->AnchorToEdgeGridUnits == 4 && AboveSplit->AnchorToEdgeGridUnits == 4
+        BelowSplit && AboveSplit && BelowSplit->GridUnits == 4 && AboveSplit->GridUnits == 4
         && AboveSplit->RadiusCm() < BelowSplit->RadiusCm() * .6);
     const FVector AnchorTop = Foot.Point(Foot.U + .5, Foot.V + .5, 100. * (Foot.RadiusMeters + 1.));
     TestTrue(TEXT("The centre snaps to the exact top of the foot cell"),
@@ -418,6 +424,15 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     TestTrue(TEXT("Reticle jitter near the inward midpoint holds the current radius"), HasRadius(NextRadius));
     AimAtRadius(Midpoint - 12.);
     TestTrue(TEXT("Aiming inside the midpoint selects the inner radius"), HasRadius(FirstRadius));
+    ReticleSurvey.ToggleCircleMeasure();
+    AimAtRadius(FirstRadius);
+    const auto& DiameterPreview = ReticleSurvey.GetPreview();
+    TestTrue(TEXT("The reticle keeps the diameter endpoints and halves the preview's physical radius"),
+        DiameterPreview && DiameterPreview->Measure == EArchitectSurveyMeasure::Diameter
+        && DiameterPreview->AimOrigin().Equals(AnchorTop) && HasRadius(FirstRadius)
+        && FMath::IsNearlyEqual(DiameterPreview->RadiusCm(), FirstRadius * .5));
+    AimAtRadius(Midpoint + .5);
+    TestTrue(TEXT("Diameter uses the full aimed span for snap hysteresis"), HasRadius(FirstRadius));
     ReticleSurvey.UpdateCirclePreviewFromReticle(Foot, Aim, [&](double Distance)
     {
         return Draft.Guide.Edge + Draft.Guide.Normal * (100. + Distance);

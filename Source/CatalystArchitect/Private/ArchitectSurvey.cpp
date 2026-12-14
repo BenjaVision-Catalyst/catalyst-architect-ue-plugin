@@ -21,7 +21,7 @@ FVector CellTop(const FArchitectCell& Cell)
 }
 
 TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurveyShape Shape,
-    const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees)
+    const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees, EArchitectSurveyMeasure Measure)
 {
     if (FootCell.RadiusMeters <= 0 || BodyAim.ContainsNaN() || BodyAim.IsNearlyZero()
         || !FMath::IsFinite(CircleTiltDegrees))
@@ -59,7 +59,8 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
             return {};
         }
         const FVector Edge = RimDirection * (Offset / Alignment);
-        return FArchitectSurveyGuide{Shape, Anchor, Edge, Normal, FootCell.ColumnStepsTo(AimCell)};
+        const FVector Centre = Measure == EArchitectSurveyMeasure::Diameter ? (Anchor + Edge) * .5 : Anchor;
+        return FArchitectSurveyGuide{Shape, Centre, Edge, Normal, FootCell.ColumnStepsTo(AimCell), Measure};
     }
 
     FArchitectCell RowEnd = AimCell;
@@ -177,6 +178,10 @@ bool FArchitectSurveySession::SelectGuide(const FGuid& Id)
         SelectedGuideId = Id;
         Preview = Set->Guide;
         Shape = Set->Guide.Shape;
+        if (Shape == EArchitectSurveyShape::Circle)
+        {
+            CircleMeasure = Set->Guide.Measure;
+        }
         return true;
     }
     return false;
@@ -195,6 +200,8 @@ void FArchitectSurveySession::ToggleCircleMeasure()
 {
     if (IsAiming() && Shape == EArchitectSurveyShape::Circle)
     {
+        ClearSelection();
+        Preview.Reset();
         CircleMeasure = CircleMeasure == EArchitectSurveyMeasure::Radius
             ? EArchitectSurveyMeasure::Diameter : EArchitectSurveyMeasure::Radius;
     }
@@ -204,7 +211,8 @@ void FArchitectSurveySession::UpdatePreview(const FArchitectCell& FootCell, cons
 {
     if (!SelectedGuideId.IsValid())
     {
-        Preview = FArchitectSurveyGuide::FromAim(Shape, AimAnchor ? *AimAnchor : FootCell, BodyAim, CircleTiltDegrees);
+        Preview = FArchitectSurveyGuide::FromAim(Shape, AimAnchor ? *AimAnchor : FootCell, BodyAim,
+            CircleTiltDegrees, CircleMeasure);
     }
 }
 
@@ -221,7 +229,7 @@ void FArchitectSurveySession::UpdateCirclePreviewFromReticle(const FArchitectCel
     if (!FMath::IsNearlyZero(CircleTiltDegrees))
     {
         const auto Tilted = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle,
-            AnchorCell, BodySurfaceAim, CircleTiltDegrees);
+            AnchorCell, BodySurfaceAim, CircleTiltDegrees, CircleMeasure);
         if (!Tilted)
         {
             Preview.Reset();
@@ -263,17 +271,17 @@ void FArchitectSurveySession::UpdateCirclePreviewFromReticle(const FArchitectCel
             }
             const FVector Aim = BodyPointAt((Near + Far) * .5);
             const auto Candidate = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle,
-                AnchorCell, Aim, CircleTiltDegrees);
+                AnchorCell, Aim, CircleTiltDegrees, CircleMeasure);
             if (Candidate && Preview && Preview->Shape == EArchitectSurveyShape::Circle
-                && Preview->Anchor.Equals(Anchor)
+                && Preview->Measure == CircleMeasure && Preview->AimOrigin().Equals(Anchor)
                 && FVector::DotProduct(Preview->Normal, Normal) > .9998)
             {
-                const double AimedRadius = FVector::VectorPlaneProject(Aim - Anchor, Normal).Length();
-                const double CurrentError = FMath::Abs(Preview->RadiusCm() - AimedRadius);
-                const double CandidateError = FMath::Abs(Candidate->RadiusCm() - AimedRadius);
+                const double AimedSpan = FVector::VectorPlaneProject(Aim - Anchor, Normal).Length();
+                const double CurrentError = FMath::Abs(Preview->AimSpanCm() - AimedSpan);
+                const double CandidateError = FMath::Abs(Candidate->AimSpanCm() - AimedSpan);
                 // Require a small improvement to avoid flicker at a grid boundary.
-                constexpr double RadiusSwitchMarginCm = 2.;
-                if (CurrentError <= CandidateError + RadiusSwitchMarginCm)
+                constexpr double SpanSwitchMarginCm = 2.;
+                if (CurrentError <= CandidateError + SpanSwitchMarginCm)
                 {
                     return;
                 }
@@ -366,7 +374,7 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
         {
             const auto& Guide = Set.Guide;
             if (Guide.Shape != EArchitectSurveyShape::Circle
-                || FVector::DotProduct(Guide.Normal, Guide.Anchor.GetSafeNormal()) < MinimumLevelAlignment)
+                || FVector::DotProduct(Guide.Normal, Guide.AimOrigin().GetSafeNormal()) < MinimumLevelAlignment)
             {
                 continue;
             }
