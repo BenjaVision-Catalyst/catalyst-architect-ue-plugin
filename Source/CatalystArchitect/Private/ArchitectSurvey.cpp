@@ -472,7 +472,8 @@ TOptional<double> FArchitectSurveySession::GetClearHoldProgress(double Now) cons
     return {};
 }
 
-TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCircle(const FVector& BodySurfacePoint) const
+TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCircle(const FVector& BodySurfacePoint,
+    const FArchitectBlockTarget* ExcludedGrid, bool bIncludeLevel) const
 {
     constexpr double HalfBlockCm = CourseCm * .5;
     constexpr double MinimumLevelAlignment = .99985;
@@ -483,9 +484,13 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
         for (const auto& Set : Projection.Guides)
         {
             const auto& Guide = Set.Guide;
-            const FVector Normal = Guide.OrientedNormal();
             if (Guide.Shape != EArchitectSurveyShape::Circle
-                || FVector::DotProduct(Normal, Guide.AimOrigin().GetSafeNormal()) < MinimumLevelAlignment)
+                || (ExcludedGrid && ExcludedGrid->GridId() == Set.Id && ExcludedGrid->GridTilt() == Guide.TiltDegrees))
+            {
+                continue;
+            }
+            const FVector Normal = Guide.OrientedNormal();
+            if (!bIncludeLevel && FVector::DotProduct(Normal, Guide.AimOrigin().GetSafeNormal()) >= MinimumLevelAlignment)
             {
                 continue;
             }
@@ -508,8 +513,49 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
             {
                 Best = FArchitectSurveyCircleSnap{Point, {Set.Id,
                     Centre - Normal * FArchitectCircleGrid::CourseCm,
-                    Normal, (Guide.TracePoint(1.) - Centre).GetSafeNormal(), Radius}};
+                    Normal, (Guide.TracePoint(1.) - Centre).GetSafeNormal(), Radius, Guide.TiltDegrees}};
                 BestDistanceSquared = DistanceSquared;
+            }
+        }
+    }
+    return Best;
+}
+
+TOptional<FArchitectSurveyPlaneSnap> FArchitectSurveySession::SnapToMountedPlane(const FVector& BodySurfacePoint,
+    const FArchitectBlockTarget* ExcludedGrid) const
+{
+    TOptional<FArchitectSurveyPlaneSnap> Best;
+    double BestDistanceSquared = TNumericLimits<double>::Max();
+    for (const auto& Projection : Projections)
+    {
+        for (const auto& Set : Projection.Guides)
+        {
+            const auto& Guide = Set.Guide;
+            if (Guide.Shape != EArchitectSurveyShape::SinglePlane || Guide.TiltDegrees == FIntPoint::ZeroValue
+                || (ExcludedGrid && ExcludedGrid->GridId() == Set.Id && ExcludedGrid->GridTilt() == Guide.TiltDegrees))
+            {
+                continue;
+            }
+            const FArchitectPlaneGrid Grid{Set.Id, Guide.Anchor, Guide.Tilt, Guide.TiltDegrees};
+            const FVector At = Grid.SourcePoint(BodySurfacePoint);
+            const FVector Along = FVector::CrossProduct(Guide.Normal, Guide.Anchor.GetSafeNormal());
+            const auto Bearing = [&](const FVector& Point)
+            {
+                return FMath::Atan2(FVector::DotProduct(Point, Along), FVector::DotProduct(Point, Guide.Anchor.GetSafeNormal()));
+            };
+            const double Angle = FMath::Clamp(Bearing(At), 0., Bearing(Guide.Edge));
+            const FVector OnTrace = FQuat(Guide.Normal, Angle).RotateVector(Guide.Anchor);
+            const FVector Up = OnTrace.GetSafeNormal();
+            const FVector Delta = At - OnTrace;
+            if (FMath::Abs(FVector::DotProduct(Delta, Up)) > CourseCm
+                || FVector::VectorPlaneProject(Delta, Up).SquaredLength() > FMath::Square(CourseCm * .5))
+            {
+                continue;
+            }
+            if (Delta.SquaredLength() < BestDistanceSquared)
+            {
+                BestDistanceSquared = Delta.SquaredLength();
+                Best = FArchitectSurveyPlaneSnap{Grid.Point(OnTrace), Grid};
             }
         }
     }

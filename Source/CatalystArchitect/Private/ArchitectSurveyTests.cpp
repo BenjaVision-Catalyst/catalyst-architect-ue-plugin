@@ -561,8 +561,35 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     {
         return false;
     }
-    TestFalse(TEXT("Tilted circles do not create a ground ring"),
-        Survey.SnapToMountedCircle(Survey.GetProjections()[0].Guides[0].Guide.Edge).IsSet());
+    const auto& TiltedGuide = Survey.GetProjections()[0].Guides[0].Guide;
+    const auto TiltedSnap = Survey.SnapToMountedCircle(TiltedGuide.TracePoint(1.) - TiltedGuide.OrientedNormal() * 60.,
+        nullptr, false);
+    TestTrue(TEXT("A tilted ring can start from a wall and inherits the guide normal"), TiltedSnap
+        && TiltedSnap->Grid.Axis.Equals(TiltedGuide.OrientedNormal()) && TiltedSnap->Point.Equals(TiltedGuide.TracePoint(1.)));
+
+    Survey.SelectShape({-1., 0.});
+    Survey.UpdatePreview(Foot, Aim);
+    if (!TestTrue(TEXT("A line can be rotated for placement"), Survey.ToggleRotation()))
+    {
+        return false;
+    }
+    Survey.UpdateRotation({0., 1.}, 3.);
+    const auto PlaneGuide = *Survey.GetPreview();
+    const FVector AlongTrace = PlaneGuide.TracePoint(.6);
+    const FVector NearLine = AlongTrace - PlaneGuide.GlowDirection(AlongTrace) * 60.;
+    TestFalse(TEXT("An unmounted tilted line has no placement grid"), Survey.SnapToMountedPlane(NearLine).IsSet());
+    Survey.UpdateSquare(true, 3.1);
+    Survey.UpdateSquare(false, 3.2);
+    TestEqual(TEXT("The tilted line mounts"), MountImmediately(Survey, Mount), 1);
+    const auto PlaneSnap = Survey.SnapToMountedPlane(NearLine);
+    TestTrue(TEXT("A tilted line snaps to its transformed planet grid"), PlaneSnap && PlaneSnap->Point.Equals(AlongTrace)
+        && PlaneSnap->Grid.Rotation.Equals(PlaneGuide.Tilt));
+    if (PlaneSnap)
+    {
+        const FArchitectBlockTarget Struck{{}, {}, PlaneSnap->Grid};
+        TestFalse(TEXT("The struck grid is excluded so other guides can seed a join"),
+            Survey.SnapToMountedPlane(NearLine, &Struck).IsSet());
+    }
     return true;
 }
 

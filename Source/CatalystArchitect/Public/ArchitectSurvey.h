@@ -72,6 +72,12 @@ struct FArchitectSurveyCircleSnap
     FArchitectCircleGrid Grid;
 };
 
+struct FArchitectSurveyPlaneSnap
+{
+    FVector Point;
+    FArchitectPlaneGrid Grid;
+};
+
 enum class EArchitectSurveyEdit : uint8
 {
     None,
@@ -102,8 +108,10 @@ public:
     TOptional<FArchitectSurveyShot> BeginShot() const;
     int32 Deploy(const FArchitectSurveyShot& Shot, const FHitResult& Mount, const FTransform& PlanetFrame);
     TOptional<double> GetClearHoldProgress(double Now) const;
-    /** Finds the nearest point on a mounted level circle close to the terrain hit. */
-    TOptional<FArchitectSurveyCircleSnap> SnapToMountedCircle(const FVector& BodySurfacePoint) const;
+    TOptional<FArchitectSurveyCircleSnap> SnapToMountedCircle(const FVector& BodySurfacePoint,
+        const FArchitectBlockTarget* ExcludedGrid = nullptr, bool bIncludeLevel = true) const;
+    TOptional<FArchitectSurveyPlaneSnap> SnapToMountedPlane(const FVector& BodySurfacePoint,
+        const FArchitectBlockTarget* ExcludedGrid = nullptr) const;
 
     bool IsAiming() const { return AimAnchor.IsSet(); }
     bool IsRotating() const { return bRotating; }

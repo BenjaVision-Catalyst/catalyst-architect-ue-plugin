@@ -28,23 +28,47 @@ struct CATALYSTARCHITECT_API FArchitectCell
     }
 };
 
+struct FArchitectPlaneGrid
+{
+    FGuid Id;
+    FVector Pivot;
+    FQuat Rotation;
+    FIntPoint TiltDegrees;
+
+    FVector Point(const FVector& Source) const { return Pivot + Rotation.RotateVector(Source - Pivot); }
+    FVector SourcePoint(const FVector& Point) const { return Pivot + Rotation.UnrotateVector(Point - Pivot); }
+    FArchitectCell At(const FVector& BodyPoint) const { return FArchitectCell::At(SourcePoint(BodyPoint)); }
+};
+
 struct FArchitectBlockTarget
 {
     FArchitectCell Cell;
     TOptional<FArchitectCircleTarget> Circle;
+    TOptional<FArchitectPlaneGrid> Plane;
 
-    FVector Center() const { return Circle ? Circle->Grid.Center(Circle->Slot) : Cell.Center(); }
-    FGuid GridId() const { return Circle ? Circle->Grid.Id : FGuid(); }
+    FVector Center() const
+    {
+        return Circle ? Circle->Grid.Center(Circle->Slot) : (Plane ? Plane->Point(Cell.Center()) : Cell.Center());
+    }
+    FGuid GridId() const { return Circle ? Circle->Grid.Id : (Plane ? Plane->Id : FGuid()); }
+    FIntPoint GridTilt() const
+    {
+        return Circle ? Circle->Grid.TiltDegrees : (Plane ? Plane->TiltDegrees : FIntPoint::ZeroValue);
+    }
+    bool SharesGrid(const FArchitectBlockTarget& Other) const
+    {
+        return GridId() == Other.GridId() && GridTilt() == Other.GridTilt();
+    }
 
     bool operator==(const FArchitectBlockTarget& Other) const
     {
-        return Circle.IsSet() == Other.Circle.IsSet() && GridId() == Other.GridId()
+        return SharesGrid(Other)
             && (Circle ? Circle->Slot == Other.Circle->Slot : Cell == Other.Cell);
     }
     friend uint32 GetTypeHash(const FArchitectBlockTarget& Target)
     {
-        return Target.Circle ? HashCombineFast(GetTypeHash(Target.GridId()), GetTypeHash(Target.Circle->Slot))
-            : GetTypeHash(Target.Cell);
+        const uint32 Slot = Target.Circle ? GetTypeHash(Target.Circle->Slot) : GetTypeHash(Target.Cell);
+        return HashCombineFast(Slot, HashCombineFast(GetTypeHash(Target.GridId()), GetTypeHash(Target.GridTilt())));
     }
 };
 
@@ -63,9 +87,10 @@ public:
     bool IsPlacedBlock(const AActor* Actor, const AActor& Planet) const;
     bool IsOccupied(const AActor& Planet, const FArchitectCell& Cell) const;
     bool HasCourseNeighbor(const AActor& Planet, const FArchitectCircleTarget& Target) const;
-    TOptional<FArchitectCircleTarget> CircleOf(const AActor& Planet, const AActor* Block) const;
+    const FArchitectBlockTarget* GuideOf(const AActor& Planet, const AActor* Block) const;
     bool Prepare(const AActor& Planet, const FTransform& PlanetFrame, const FArchitectBlockTarget& Target);
     TConstArrayView<FArchitectBrickEdge> PreviewEdges() const;
+    bool PreviewFitsAgainst(const AActor& Block, const FVector& Hit, const FVector& Normal) const;
     bool Reserve(AActor& Planet, const FTransform& PlanetFrame, const FArchitectCell& Cell,
         FName Definition, const FGuid& Request);
     bool Reserve(AActor& Planet, const FTransform& PlanetFrame, const FArchitectBlockTarget& Target,
@@ -95,7 +120,7 @@ private:
         TArray<FPresentedBlock> Placed;
         int32 NumPresented = 0;
         TMap<FArchitectBlockTarget, TWeakObjectPtr<AActor>> Slots;
-        TMap<FObjectKey, FArchitectCircleTarget> CircleActors;
+        TMap<FObjectKey, FArchitectBlockTarget> GuideActors;
         TMap<FIntVector, TArray<TWeakObjectPtr<AActor>>> Nearby;
     };
 

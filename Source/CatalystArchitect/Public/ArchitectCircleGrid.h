@@ -22,6 +22,7 @@ struct CATALYSTARCHITECT_API FArchitectCircleGrid
     FVector Axis;
     FVector FirstRay;
     double GuideRadius = 0.;
+    FIntPoint TiltDegrees = FIntPoint::ZeroValue;
 
     static constexpr double CourseCm = 100.;
 

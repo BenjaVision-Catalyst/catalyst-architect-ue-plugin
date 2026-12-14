@@ -212,6 +212,75 @@ bool FArchitectCircleBricksTest::RunTest(const FString&)
         TestEqual(TEXT("The already placed brick keeps its exact shape"), Volume(*Existing), Before);
         TestFalse(TEXT("The circle address cannot be debited twice"), ReserveWedge(*Planet, Sand, FGuid::NewGuid()));
     }
+
+    const auto ContactArea = [](const AActor& Fitted, const AActor& Existing)
+    {
+        const auto& A = *CastChecked<UProceduralMeshComponent>(Fitted.GetRootComponent())->GetProcMeshSection(0);
+        const auto& B = *CastChecked<UProceduralMeshComponent>(Existing.GetRootComponent())->GetProcMeshSection(0);
+        const auto LocalToExisting = Fitted.GetActorTransform().GetRelativeTransform(Existing.GetActorTransform());
+        double Area = 0.;
+        for (int32 I = 0; I < A.ProcIndexBuffer.Num(); I += 3)
+        {
+            const FVector V0 = LocalToExisting.TransformPosition(A.ProcVertexBuffer[A.ProcIndexBuffer[I]].Position);
+            const FVector V1 = LocalToExisting.TransformPosition(A.ProcVertexBuffer[A.ProcIndexBuffer[I + 1]].Position);
+            const FVector V2 = LocalToExisting.TransformPosition(A.ProcVertexBuffer[A.ProcIndexBuffer[I + 2]].Position);
+            const FVector Mid = (V0 + V1 + V2) / 3.;
+            for (int32 J = 0; J < B.ProcIndexBuffer.Num(); J += 3)
+            {
+                if (FMath::ClosestPointOnTriangleToPoint(Mid, B.ProcVertexBuffer[B.ProcIndexBuffer[J]].Position,
+                    B.ProcVertexBuffer[B.ProcIndexBuffer[J + 1]].Position,
+                    B.ProcVertexBuffer[B.ProcIndexBuffer[J + 2]].Position).Equals(Mid, .01))
+                {
+                    Area += FVector::CrossProduct(V1 - V0, V2 - V0).Length() * .5;
+                    break;
+                }
+            }
+        }
+        return Area;
+    };
+    const auto CheckRotatedJoin = [&](const FArchitectBlockTarget& A, const FArchitectBlockTarget& B)
+    {
+        auto* Planet = World->SpawnActor<AActor>();
+        const auto FirstRequest = FGuid::NewGuid();
+        const auto SecondRequest = FGuid::NewGuid();
+        if (!TestTrue(TEXT("The first block can be placed"), Blocks->Reserve(*Planet, Frame, A, Sand, FirstRequest)))
+        {
+            return;
+        }
+        Blocks->Finish(FirstRequest, true);
+        const auto* Existing = Placed(Planet, TEXT("CatalystArchitectBlock"));
+        const double Before = Volume(*Existing);
+        if (!TestTrue(TEXT("The incoming rotated join can be prepared and has a fitted contact"),
+            Blocks->Prepare(*Planet, Frame, B) && Blocks->PreviewFitsAgainst(*Existing, FVector::ZeroVector, FVector::UpVector)))
+        {
+            return;
+        }
+        if (!TestTrue(TEXT("The preview can be reserved"), Blocks->Reserve(*Planet, Frame, B, Granite, SecondRequest)))
+        {
+            return;
+        }
+        Blocks->Finish(SecondRequest, true);
+        if (const auto* Fitted = Placed(Planet, FittedTag); TestNotNull(TEXT("The fitted block was committed"), Fitted))
+        {
+            TestTrue(TEXT("The seam has a shared surface patch to within 0.1 mm"), ContactArea(*Fitted, *Existing) > 1.);
+            TestEqual(TEXT("The existing block keeps its exact volume"), Volume(*Existing), Before);
+        }
+    };
+    const FQuat Tilt(Ray, FMath::DegreesToRadians(15.));
+    const FVector Pivot = Cell.Center();
+    const FArchitectCircleGrid TiltedRing{Grid.Id, Pivot + Tilt.RotateVector(Grid.Origin - Pivot),
+        Tilt.RotateVector(Axis), Tilt.RotateVector(Ray), Grid.GuideRadius, FIntPoint(0, 15)};
+    const FArchitectPlaneGrid TiltedPlane{FGuid::NewGuid(), Pivot - Across * 180. + Axis * 85.,
+        FQuat(Ray, FMath::DegreesToRadians(-15.)), FIntPoint(0, -15)};
+    const FArchitectBlockTarget RingTarget{{}, FArchitectCircleTarget{TiltedRing, First}};
+    const FArchitectBlockTarget PlaneTarget{Cell, {}, TiltedPlane};
+    const FArchitectBlockTarget PlanetTarget{Cell, {}};
+    CheckRotatedJoin(PlanetTarget, RingTarget);
+    CheckRotatedJoin(RingTarget, PlanetTarget);
+    CheckRotatedJoin(PlanetTarget, PlaneTarget);
+    CheckRotatedJoin(PlaneTarget, PlanetTarget);
+    CheckRotatedJoin(RingTarget, PlaneTarget);
+    CheckRotatedJoin(PlaneTarget, RingTarget);
     return true;
 }
 #endif

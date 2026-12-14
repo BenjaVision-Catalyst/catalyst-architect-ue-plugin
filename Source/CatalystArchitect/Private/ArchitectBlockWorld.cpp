@@ -20,6 +20,7 @@ struct FArchitectBrickMesh
     TArray<FVector2D> UV;
     TArray<FProcMeshTangent> Tangents;
     TArray<FArchitectBrickEdge> Edges;
+    TSet<FObjectKey> FittedAgainst;
     bool bFitted = false;
 
     void Triangle(FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis,
@@ -69,15 +70,22 @@ const TCHAR* MaterialPath(FName Definition)
         : TEXT("/Game/Catalyst/MaterialsTextures/Surfaces/Rock/Granite/GraniteRock_visscjf/Materials/MI_Granite_Rock_visscjf_4K.MI_Granite_Rock_visscjf_4K");
 }
 
-void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell)
+void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FArchitectPlaneGrid* Grid)
 {
     const auto Triangle = [&](FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis)
     {
+        if (Grid)
+        {
+            A = Grid->Point(A);
+            B = Grid->Point(B);
+            C = Grid->Point(C);
+        }
         if (FVector::DotProduct(FVector::CrossProduct(C - A, B - A), (A + B + C) / 3. - Brick.Center) < 0.)
         {
             Swap(B, C);
         }
-        Brick.Triangle(A, B, C, UAxis, VAxis);
+        Brick.Triangle(A, B, C, Grid ? Grid->Rotation.RotateVector(UAxis) : UAxis,
+            Grid ? Grid->Rotation.RotateVector(VAxis) : VAxis);
     };
     if (Cell.RadiusMeters == 0)
     {
@@ -414,11 +422,10 @@ bool UArchitectBlockWorld::HasCourseNeighbor(const AActor& Planet, const FArchit
     return false;
 }
 
-TOptional<FArchitectCircleTarget> UArchitectBlockWorld::CircleOf(const AActor& Planet, const AActor* Block) const
+const FArchitectBlockTarget* UArchitectBlockWorld::GuideOf(const AActor& Planet, const AActor* Block) const
 {
     const auto* State = Planets.Find(FObjectKey(&Planet));
-    const auto* Circle = State && Block ? State->CircleActors.Find(FObjectKey(Block)) : nullptr;
-    return Circle ? TOptional<FArchitectCircleTarget>(*Circle) : TOptional<FArchitectCircleTarget>();
+    return State && Block ? State->GuideActors.Find(FObjectKey(Block)) : nullptr;
 }
 
 bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& PlanetFrame,
@@ -448,13 +455,13 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
     }
     else
     {
-        BuildCell(*Brick, Target.Cell);
+        BuildCell(*Brick, Target.Cell, Target.Plane ? &*Target.Plane : nullptr);
     }
     // Prevent two unconfirmed pieces on different grids from claiming the same space.
     for (const auto& Entry : Pending)
     {
         const auto& Reservation = Entry.Value;
-        if (Reservation.Planet == PlanetKey && Reservation.Target.GridId() != Target.GridId()
+        if (Reservation.Planet == PlanetKey && !Reservation.Target.SharesGrid(Target)
             && Brick->Bounds.Intersect(Reservation.Bounds))
         {
             return false;
@@ -472,8 +479,8 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
                 {
                     if (const AActor* Other = Nearby.Get())
                     {
-                        const auto* Circle = State->CircleActors.Find(FObjectKey(Other));
-                        if ((Circle ? Circle->Grid.Id : FGuid()) != Target.GridId())
+                        const auto* Guide = State->GuideActors.Find(FObjectKey(Other));
+                        if (Guide ? !Guide->SharesGrid(Target) : Target.GridId().IsValid())
                         {
                             Candidates.Add(Other);
                         }
@@ -491,6 +498,7 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
     };
     double OriginalVolume = 0.;
     double Volume = 0.;
+    TSet<FObjectKey> FittedAgainst;
     for (const AActor* Other : Neighbors)
     {
         auto* Mesh = CastChecked<UProceduralMeshComponent>(Other->GetRootComponent());
@@ -534,6 +542,7 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
         {
             *Solid = MoveTemp(Cut);
             Volume = Remaining;
+            FittedAgainst.Add(FObjectKey(Other));
         }
     }
     if (OriginalVolume - Volume > .01)
@@ -547,6 +556,7 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
         }
         WriteCut(*Brick, *Solid);
         Brick->bFitted = true;
+        Brick->FittedAgainst = MoveTemp(FittedAgainst);
     }
     if (!Solid)
     {
@@ -560,6 +570,44 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
 TConstArrayView<FArchitectBrickEdge> UArchitectBlockWorld::PreviewEdges() const
 {
     return PreparedMesh ? TConstArrayView<FArchitectBrickEdge>(PreparedMesh->Edges) : TConstArrayView<FArchitectBrickEdge>();
+}
+
+bool UArchitectBlockWorld::PreviewFitsAgainst(const AActor& Block, const FVector& Hit, const FVector& Normal) const
+{
+    if (!PreparedMesh)
+    {
+        return false;
+    }
+    const auto& Mesh = *PreparedMesh;
+    if (Mesh.FittedAgainst.Contains(FObjectKey(&Block)))
+    {
+        return true;
+    }
+    // A face already flush with the hit surface needs no cut. Sample an area
+    // around the hit so an edge or a point contact cannot start a course.
+    FVector Across, Along;
+    Normal.FindBestAxisVectors(Across, Along);
+    const FVector LocalHit = Hit - Mesh.Center;
+    for (const FVector& Sample : {LocalHit, LocalHit + Across, LocalHit - Across, LocalHit + Along, LocalHit - Along})
+    {
+        bool bTouches = false;
+        for (int32 Index = 0; Index < Mesh.Indices.Num(); Index += 3)
+        {
+            const int32 A = Mesh.Indices[Index];
+            if (FVector::DotProduct(Mesh.Normals[A], Normal) < -.99
+                && FVector::DistSquared(Sample, FMath::ClosestPointOnTriangleToPoint(Sample,
+                    Mesh.Vertices[A], Mesh.Vertices[Mesh.Indices[Index + 1]], Mesh.Vertices[Mesh.Indices[Index + 2]])) < .01)
+            {
+                bTouches = true;
+                break;
+            }
+        }
+        if (!bTouches)
+        {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame,
@@ -633,11 +681,18 @@ void UArchitectBlockWorld::Finish(const FGuid& Request, bool bConfirmed)
         if (Reserved.Target.Circle)
         {
             Block->Tags.Add(TEXT("CatalystArchitectCircleBrick"));
-            State->CircleActors.Add(FObjectKey(Block), *Reserved.Target.Circle);
         }
-        if (!Reserved.Target.Circle)
+        else if (Reserved.Target.Plane)
+        {
+            Block->Tags.Add(TEXT("CatalystArchitectPlaneBrick"));
+        }
+        else
         {
             Block->Tags.Add(TEXT("CatalystArchitectPlanetBrick"));
+        }
+        if (Reserved.Target.GridId().IsValid())
+        {
+            State->GuideActors.Add(FObjectKey(Block), Reserved.Target);
         }
         auto* Mesh = CastChecked<UProceduralMeshComponent>(Block->GetRootComponent());
         Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);

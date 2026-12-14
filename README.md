@@ -55,24 +55,27 @@ The haze compensates for camera exposure. Point at a saved
 trace to temporarily use it as the cursor. The trace pulses between laser blue
 and cursor white. Looking away restores the selected plane or circle preview.
 
-## Circle brick playtest
+## Surveyed brick playtest
 
-Build a planet-grid wall first, or start on clear ground. Mount a level
-circle, stow the projector, and equip sandstone or granite. Aim at the ground
-near the blue trace and place the first course with the usual hand trigger.
+Build a planet-grid wall first, or start on clear ground. Mount a circle or a
+rotated line, stow the projector, and equip sandstone or granite. Aim at a
+supporting surface near the blue trace and place with the usual hand trigger.
 Point at the inner or outer face of a brick to place a concentric course. The
 green outline shows the shape ready to place, including any cut against the
-wall. Across a subdivision, aim at either half of the face to select its
+wall or another mounted guide's bricks. Across a subdivision, aim at either half of the face to select its
 corresponding brick.
 
 The guide freezes the centre, axis, angular seam and radius. The level
 guide lies at the top of the first brick course. Each course is one metre wide and shares its curved boundary samples with the adjacent
 course. Sector counts double outward as their width reaches the subdivision
 threshold. The innermost course is a single cap. Placed bricks carry their
-circle grid even if the projector guide is cleared.
+circle grid even if the projector guide is cleared. Rotated lines carry a
+rotated copy of the planet grid. Each placed piece retains its grid frame
+when the guide is rotated again.
 
 In standalone play, cross-grid fitting subtracts nearby committed brick
 geometry from the proposed piece before its inventory debit. A fully
 obstructed slot or a cut without a single closed solid rejects placement.
-Gameplay collision uses the fitted mesh. This review covers level circles
-in one axial layer, and the construction remains local to the play session.
+Starting a guide against a committed block requires a shared contact patch.
+Gameplay collision uses the fitted mesh. Circle courses use one axial layer,
+and construction remains local to the play session.
