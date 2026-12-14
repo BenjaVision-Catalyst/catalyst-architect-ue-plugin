@@ -37,6 +37,7 @@ CATALYSTARCHITECT_API void Reticle(UCanvas& Canvas, FVector2D Centre, const FArc
     FLinearColor Ink, FLinearColor Accent);
 // Offset from the reticle centre as a fraction of the viewport size.
 CATALYSTARCHITECT_API FVector2D MeasurementLabelOffset(const UCanvas& Canvas);
+CATALYSTARCHITECT_API FVector2D RotationLabelOffset(const UCanvas& Canvas);
 CATALYSTARCHITECT_API void Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey,
     FLinearColor Laser);
 }

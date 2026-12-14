@@ -40,6 +40,13 @@ for two seconds clears the guides loaded in the tool. Deployed markers keep
 their guides. The marker's sphere is the light source. The guides keep the
 geometry and positions set before firing.
 
+Circle switches Move and Rotate whenever the projector is drawn and a guide is
+available. Rotate uses the live preview or the guide pinned with Cross. It keeps
+the guide's anchor and size fixed. Right-stick up/down tilts north/south and
+left/right tilts east/west in 5° steps from −90° to +90°. The reticle shows both
+angles and the guide updates immediately. Square sets a rotated preview, and
+edits to a pinned guide take effect in place.
+
 `ArchitectSurveyDraw` renders the trace over the scene and draws the haze as
 depth-tested world geometry. The host theme supplies the white cursor and
 bright-blue laser colours. A newly set guide flashes and eases to laser blue.

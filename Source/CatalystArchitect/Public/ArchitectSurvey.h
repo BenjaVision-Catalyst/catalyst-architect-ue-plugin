@@ -26,6 +26,8 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     // The full circle diameter or the length of a line guide.
     int32 GridUnits = 0;
     EArchitectSurveyMeasure Measure = EArchitectSurveyMeasure::Radius;
+    FIntPoint TiltDegrees = FIntPoint::ZeroValue; // X is east/west, Y is north/south.
+    FQuat Tilt = FQuat::Identity;
 
     static TOptional<FArchitectSurveyGuide> FromAim(EArchitectSurveyShape Shape,
         const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees,
@@ -34,6 +36,9 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     FVector AimOrigin() const { return Measure == EArchitectSurveyMeasure::Diameter ? Anchor * 2. - Edge : Anchor; }
     double AimSpanCm() const { return FVector::Distance(AimOrigin(), Edge); }
     double RadiusCm() const { return FVector::Distance(Anchor, Edge); }
+    void SetTilt(FIntPoint Degrees);
+    FVector OrientedPoint(const FVector& Point) const;
+    FVector OrientedNormal() const { return Tilt.RotateVector(Normal); }
     FVector TracePoint(double Fraction) const;
     FVector GlowDirection(const FVector& TracePoint) const;
     int32 TraceSegments() const;
@@ -84,6 +89,9 @@ public:
     bool SelectGuide(const FGuid& Id);
     void ClearSelection();
     void ToggleCircleMeasure();
+    bool ToggleRotation();
+    void StopRotation();
+    bool UpdateRotation(FVector2D Stick, double Now);
     void UpdatePreview(const FArchitectCell& FootCell, const FVector& BodyAim);
     /** Samples the reticle ray in the body frame after undoing the rendered chart. */
     void UpdateCirclePreviewFromReticle(const FArchitectCell& FootCell, const FVector& BodySurfaceAim,
@@ -98,6 +106,7 @@ public:
     TOptional<FArchitectSurveyCircleSnap> SnapToMountedCircle(const FVector& BodySurfacePoint) const;
 
     bool IsAiming() const { return AimAnchor.IsSet(); }
+    bool IsRotating() const { return bRotating; }
     EArchitectSurveyShape GetShape() const { return Shape; }
     EArchitectSurveyMeasure GetCircleMeasure() const { return CircleMeasure; }
     const FGuid& GetSelectedGuideId() const { return SelectedGuideId; }
@@ -109,12 +118,17 @@ public:
 
 private:
     bool RemoveGuide(const FGuid& Id);
-    const FArchitectSurveySetGuide* FindGuide(const FGuid& Id) const;
+    FArchitectSurveySetGuide* FindGuide(const FGuid& Id);
+    void SetPreview(TOptional<FArchitectSurveyGuide> Guide);
 
     EArchitectSurveyShape Shape = EArchitectSurveyShape::SinglePlane;
     EArchitectSurveyMeasure CircleMeasure = EArchitectSurveyMeasure::Radius;
     FGuid SelectedGuideId;
     double CircleTiltDegrees = 0.;
+    FIntPoint DraftTilt = FIntPoint::ZeroValue;
+    FIntPoint StickDirection = FIntPoint::ZeroValue;
+    FVector2D NextRotationStep = FVector2D::ZeroVector;
+    bool bRotating = false;
     TOptional<FArchitectCell> AimAnchor;
     TOptional<FArchitectSurveyGuide> Preview;
     TOptional<double> SquareStarted;

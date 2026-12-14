@@ -14,6 +14,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyReticleTest, "Catalyst.Architec
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyCircleSnapTest, "Catalyst.Architect.Survey.MountedCirclePlacement",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyRotateTest, "Catalyst.Architect.Survey.RotateGuide",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 namespace
 {
@@ -22,6 +24,91 @@ int32 MountImmediately(FArchitectSurveySession& Survey, const FHitResult& Hit)
     const auto Shot = Survey.BeginShot();
     return Shot ? Survey.Deploy(*Shot, Hit, FTransform::Identity) : 0;
 }
+}
+
+bool FArchitectSurveyRotateTest::RunTest(const FString&)
+{
+    const FArchitectCell Foot{0, 1000, 1024, 1024};
+    const FVector Aim = Foot.Point(Foot.U + 6.5, Foot.V + .5, Foot.Center().Length());
+    FArchitectSurveySession Survey;
+    TestFalse(TEXT("Rotate requires a preview or selected guide"), Survey.ToggleRotation());
+    Survey.UpdatePreview(Foot, Aim);
+    if (!TestTrue(TEXT("Rotate uses a plane preview with L2 released"), Survey.ToggleRotation() && Survey.GetPreview()))
+    {
+        return false;
+    }
+    const auto Plane = *Survey.GetPreview();
+    Survey.UpdateRotation({1., -1.}, 1.);
+    Survey.UpdateRotation({1., -1.}, 1.1);
+    Survey.UpdatePreview(Foot, FVector::ZeroVector);
+    const auto& Rotated = *Survey.GetPreview();
+    TestTrue(TEXT("Both axes step five degrees and the reticle cannot move a rotating preview"),
+        Rotated.TiltDegrees == FIntPoint(5, -5) && !Rotated.Overlaps(Plane));
+    TestTrue(TEXT("The rotated plane holds its anchor and length and rotates its haze"),
+        Rotated.TracePoint(0.).Equals(Plane.TracePoint(0.)) && Rotated.GridUnits == Plane.GridUnits
+        && FMath::IsNearlyEqual(FVector::Dist(Rotated.TracePoint(0.), Rotated.TracePoint(1.)), Plane.AimSpanCm())
+        && !Rotated.GlowDirection(Rotated.TracePoint(0.)).Equals(Plane.GlowDirection(Plane.TracePoint(0.))));
+    for (int32 Step = 2; Step <= 25; ++Step)
+    {
+        Survey.UpdateRotation({1., -1.}, Step);
+    }
+    TestTrue(TEXT("Holding the stick reaches each signed limit"), Survey.GetPreview()->TiltDegrees == FIntPoint(90, -90));
+    Survey.ToggleRotation();
+    Survey.UpdatePreview(Foot, Aim);
+    TestTrue(TEXT("Move keeps the tilt while following the aim"), Survey.GetPreview()->TiltDegrees == FIntPoint(90, -90));
+    Survey.UpdateSquare(true, 26.);
+    Survey.UpdateSquare(false, 26.1);
+    if (!TestEqual(TEXT("A rotated preview can be set"), Survey.GetLockedGuides().Num(), 1))
+    {
+        return false;
+    }
+    const FGuid PlaneId = Survey.GetLockedGuides()[0].Id;
+    Survey.SetAiming(true, Foot);
+    Survey.SelectShape({1., 0.});
+    Survey.ToggleCircleMeasure();
+    Survey.UpdatePreview(Foot, Aim);
+    if (!TestTrue(TEXT("Diameter mode has a circle preview"), Survey.GetPreview().IsSet()))
+    {
+        return false;
+    }
+    const auto Circle = *Survey.GetPreview();
+    Survey.SetAiming(false, Foot);
+    Survey.ToggleRotation();
+    Survey.UpdateRotation({1., 0.}, 28.);
+    const auto TiltedCircle = *Survey.GetPreview();
+    TestTrue(TEXT("A diameter-mode circle rotates around the near rim and keeps the diameter number"),
+        TiltedCircle.TracePoint(.5).Equals(Circle.AimOrigin()) && TiltedCircle.GridUnits == Circle.GridUnits
+        && !TiltedCircle.TracePoint(1.).Equals(Circle.TracePoint(1.))
+        && TiltedCircle.GlowDirection(TiltedCircle.TracePoint(1.)).Equals(TiltedCircle.OrientedNormal()));
+    Survey.UpdateSquare(true, 28.1);
+    Survey.UpdateSquare(false, 28.2);
+    if (!TestEqual(TEXT("The tilted circle also sets as a guide"), Survey.GetLockedGuides().Num(), 2))
+    {
+        return false;
+    }
+    const FGuid CircleId = Survey.GetLockedGuides()[1].Id;
+    TestTrue(TEXT("A selected guide takes over rotation from the live preview"), Survey.SelectGuide(PlaneId));
+    Survey.UpdateRotation({-1., 1.}, 29.);
+    TestTrue(TEXT("Only the selected guide changes"), Survey.GetLockedGuides()[0].Guide.TiltDegrees == FIntPoint(85, -85)
+        && Survey.GetLockedGuides()[1].Guide.TiltDegrees == TiltedCircle.TiltDegrees);
+
+    FHitResult Mount;
+    Mount.bBlockingHit = true;
+    Mount.ImpactPoint = Aim;
+    Mount.ImpactNormal = FVector::ForwardVector;
+    Survey.SetAiming(true, Foot);
+    if (!TestEqual(TEXT("Both guides can be mounted"), MountImmediately(Survey, Mount), 2))
+    {
+        return false;
+    }
+    Survey.SetAiming(false, Foot);
+    Survey.SelectGuide(CircleId);
+    TestTrue(TEXT("Rotating a mounted guide edits the projection immediately"), Survey.UpdateRotation({-1., 0.}, 30.)
+        && Survey.GetProjections()[0].Guides.ContainsByPredicate([&](const FArchitectSurveySetGuide& Guide)
+        {
+            return Guide.Id == CircleId && Guide.Guide.TiltDegrees == FIntPoint::ZeroValue;
+        }));
+    return true;
 }
 
 bool FArchitectSurveyTest::RunTest(const FString&)

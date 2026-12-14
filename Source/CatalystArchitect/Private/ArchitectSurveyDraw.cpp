@@ -324,6 +324,21 @@ void ArchitectSurveyDraw::Reticle(UCanvas& Canvas, FVector2D Centre, const FArch
         const double Y = Survey.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter ? -MeasureRadius : 0.;
         Ring(FVector2D(0., Y), MeasureRadius, Accent);
     }
+    if (Survey.IsRotating() && Survey.GetPreview())
+    {
+        const FIntPoint Degrees = Survey.GetPreview()->TiltDegrees;
+        for (int32 Axis = 0; Axis < 2; ++Axis)
+        {
+            const FVector2D Pivot(Axis == 0 ? 20. : -20., 17.);
+            const double Angle = FMath::DegreesToRadians(double(Degrees[Axis]));
+            const FVector2D Arm = FVector2D(FMath::Cos(Angle), -FMath::Sin(Angle)) * 8.;
+            Line(Pivot - FVector2D(9., 0.), Pivot + FVector2D(9., 0.), .7f);
+            const FVector2D Start = Centre + (Pivot - Arm) * Scale;
+            const FVector2D End = Centre + (Pivot + Arm) * Scale;
+            Canvas.K2_DrawLine(Start, End, 2.6f * Scale, Edge);
+            Canvas.K2_DrawLine(Start, End, 1.25f * Scale, Accent);
+        }
+    }
     Ring(FVector2D::ZeroVector, 3.3, Ink);
 }
 
@@ -331,6 +346,11 @@ FVector2D ArchitectSurveyDraw::MeasurementLabelOffset(const UCanvas& Canvas)
 {
     return FVector2D(16., -12.) * SurveyScale(Canvas)
         / FVector2D(FMath::Max(Canvas.ClipX, 1.f), FMath::Max(Canvas.ClipY, 1.f));
+}
+
+FVector2D ArchitectSurveyDraw::RotationLabelOffset(const UCanvas& Canvas)
+{
+    return FVector2D(0., -101. * SurveyScale(Canvas) / FMath::Max(Canvas.ClipY, 1.f));
 }
 
 void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey,
