@@ -59,8 +59,11 @@ TOptional<FArchitectSurveyGuide> FArchitectSurveyGuide::FromAim(EArchitectSurvey
             return {};
         }
         const FVector Edge = RimDirection * (Offset / Alignment);
-        const FVector Centre = Measure == EArchitectSurveyMeasure::Diameter ? (Anchor + Edge) * .5 : Anchor;
-        return FArchitectSurveyGuide{Shape, Centre, Edge, Normal, FootCell.ColumnStepsTo(AimCell), Measure};
+        const bool bAimAcrossDiameter = Measure == EArchitectSurveyMeasure::Diameter;
+        const FVector Centre = bAimAcrossDiameter ? (Anchor + Edge) * .5 : Anchor;
+        const int32 AimSteps = FootCell.ColumnStepsTo(AimCell);
+        const int32 DiameterSteps = bAimAcrossDiameter ? AimSteps : 2 * AimSteps;
+        return FArchitectSurveyGuide{Shape, Centre, Edge, Normal, DiameterSteps, Measure};
     }
 
     FArchitectCell RowEnd = AimCell;

@@ -23,6 +23,7 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     FVector Anchor;
     FVector Edge;
     FVector Normal;
+    // The full circle diameter or the length of a line guide.
     int32 GridUnits = 0;
     EArchitectSurveyMeasure Measure = EArchitectSurveyMeasure::Radius;
 

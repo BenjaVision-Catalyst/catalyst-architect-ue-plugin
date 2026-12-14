@@ -158,8 +158,8 @@ bool FArchitectSurveyTest::RunTest(const FString&)
         return false;
     }
     const auto& CircleAfterToggle = *Measurement.GetPreview();
-    TestTrue(TEXT("The readout counts the snapped span as a three-unit radius or a three-unit diameter"),
-        CircleBeforeToggle.GridUnits == 3 && CircleAfterToggle.GridUnits == 3);
+    TestTrue(TEXT("The readout is the full diameter in both modes, including an odd diameter"),
+        CircleBeforeToggle.GridUnits == 6 && CircleAfterToggle.GridUnits == 3);
     TestTrue(TEXT("Diameter turns the foot centre into the opposite rim with the aimed rim fixed"),
         CircleAfterToggle.Anchor.Equals((CircleBeforeToggle.Anchor + CircleBeforeToggle.Edge) * .5)
         && CircleAfterToggle.Edge.Equals(CircleBeforeToggle.Edge)
@@ -355,14 +355,15 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     TestTrue(TEXT("Aiming into the next column moves the rim by a grid step"),
         FromNextColumn && !FromNextColumn->Edge.Equals(Draft.Guide.Edge, 50.)
         && FromNextColumn->Edge.GetSafeNormal().Equals(NextColumn.GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
-    TestTrue(TEXT("Only a new column changes the measured span"),
+    TestTrue(TEXT("A one-column increase in radius adds two grid units to the diameter"),
         FromSameColumn && FromNextColumn && FromSameColumn->GridUnits == Draft.Guide.GridUnits
-        && FromNextColumn->GridUnits == Draft.Guide.GridUnits + 1);
+        && FromNextColumn->GridUnits == Draft.Guide.GridUnits + 2);
     const int32 RowCount = FArchitectCell::Resolution(Foot.RadiusMeters);
     const FArchitectCell SeamStart{0, Foot.RadiusMeters, RowCount - 1, RowCount / 2};
     const FArchitectCell SeamEnd{2, Foot.RadiusMeters, 0, RowCount / 2};
     const auto AcrossSeam = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, SeamStart, SeamEnd.Center(), 0.);
-    TestTrue(TEXT("The next column is one unit across a cube-face seam"), AcrossSeam && AcrossSeam->GridUnits == 1
+    TestTrue(TEXT("A one-column radius across a cube-face seam has a two-unit diameter"),
+        AcrossSeam && AcrossSeam->GridUnits == 2
         && SeamEnd.ColumnStepsTo(SeamStart) == 1
         && AcrossSeam->Edge.GetSafeNormal().Equals(SeamEnd.Center().GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
     const auto FourColumnGuide = [](int32 Layer)
@@ -374,8 +375,8 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     };
     const auto BelowSplit = FourColumnGuide(1365);
     const auto AboveSplit = FourColumnGuide(1366);
-    TestTrue(TEXT("Four grid units keep the same reading when the physical width changes at subdivision"),
-        BelowSplit && AboveSplit && BelowSplit->GridUnits == 4 && AboveSplit->GridUnits == 4
+    TestTrue(TEXT("An eight-unit diameter keeps the same reading across subdivision"),
+        BelowSplit && AboveSplit && BelowSplit->GridUnits == 8 && AboveSplit->GridUnits == 8
         && AboveSplit->RadiusCm() < BelowSplit->RadiusCm() * .6);
     const FVector AnchorTop = Foot.Point(Foot.U + .5, Foot.V + .5, 100. * (Foot.RadiusMeters + 1.));
     TestTrue(TEXT("The centre snaps to the exact top of the foot cell"),

@@ -29,8 +29,8 @@ cursor. Cross pins the guide under the reticle. Point at the same guide and
 press Cross again to release it. While aiming with Circle active, Triangle
 changes where the circle starts. Radius puts the centre at the foot anchor.
 Diameter puts the near rim at the foot anchor, with the centre halfway to the
-aimed rim. The readout keeps the number of steps between the two snapped points
-in either mode. Single Plane shows the length from the anchor to the snapped endpoint.
+aimed rim. In both modes the readout shows the full rim-to-rim diameter.
+Single Plane shows the length from the anchor to the snapped endpoint.
 The upper-right reticle indicator counts whole column steps on the anchor's
 radial layer. A diagonal step counts as one. The far rim snaps to the
 column centreline, so the same count can span a different physical width
