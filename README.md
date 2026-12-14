@@ -25,9 +25,10 @@ marker carrying the locked guides. It activates the guides when its spike
 attaches to terrain or construction. A missed shot leaves the guides locked.
 
 Tap Square while equipped to set the preview or remove the guide at the
-cursor. While aiming, Cross pins the guide under the reticle as the cursor.
-Press Cross again to release it. With Circle active, Triangle switches
-between sizing from centre to rim and sizing from rim to rim. Holding Square
+cursor. Cross pins the guide under the reticle. Point at the same guide and
+press Cross again to release it. While aiming with Circle active, Triangle
+switches between sizing from centre to rim and sizing from rim to rim. The
+radial displays the measured span as a number in block widths. Holding Square
 for two seconds clears the guides loaded in the tool. Deployed markers keep
 their guides. The marker's sphere is the light source. The guides keep the
 geometry and positions set before firing.

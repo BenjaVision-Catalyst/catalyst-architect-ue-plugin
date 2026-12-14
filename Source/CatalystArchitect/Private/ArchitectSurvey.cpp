@@ -167,10 +167,6 @@ const FArchitectSurveySetGuide* FArchitectSurveySession::FindGuide(const FGuid& 
 
 bool FArchitectSurveySession::SelectGuide(const FGuid& Id)
 {
-    if (!IsAiming())
-    {
-        return false;
-    }
     if (!Id.IsValid() || Id == SelectedGuideId)
     {
         const bool bChanged = SelectedGuideId.IsValid();

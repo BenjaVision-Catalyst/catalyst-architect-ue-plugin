@@ -37,18 +37,24 @@ double SurveyScale(const UCanvas& Canvas)
     return FMath::Clamp(Canvas.ClipY / 1080., .75, 1.5);
 }
 
-void DrawArc(UCanvas& Canvas, FVector2D Centre, double Radius, double FirstAngle, double Sweep,
+void DrawEllipseArc(UCanvas& Canvas, FVector2D Centre, FVector2D Radii, double FirstAngle, double Sweep,
     FLinearColor Color, float Thickness = 1.5f)
 {
     constexpr int32 Steps = 64;
-    FVector2D Previous = Centre + Radius * FVector2D(FMath::Cos(FirstAngle), FMath::Sin(FirstAngle));
+    FVector2D Previous = Centre + Radii * FVector2D(FMath::Cos(FirstAngle), FMath::Sin(FirstAngle));
     for (int32 Step = 1; Step <= Steps; ++Step)
     {
         const double Angle = FirstAngle + Sweep * Step / Steps;
-        const FVector2D Next = Centre + Radius * FVector2D(FMath::Cos(Angle), FMath::Sin(Angle));
+        const FVector2D Next = Centre + Radii * FVector2D(FMath::Cos(Angle), FMath::Sin(Angle));
         Canvas.K2_DrawLine(Previous, Next, Thickness, Color);
         Previous = Next;
     }
+}
+
+void DrawArc(UCanvas& Canvas, FVector2D Centre, double Radius, double FirstAngle, double Sweep,
+    FLinearColor Color, float Thickness = 1.5f)
+{
+    DrawEllipseArc(Canvas, Centre, FVector2D(Radius, Radius), FirstAngle, Sweep, Color, Thickness);
 }
 
 bool IsVisibleSegment(const FVector& A, const FVector& B)
@@ -336,12 +342,25 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
 
     const FVector2D PlaneIcon = Reticle + FVector2D(-60. * Scale, 0.);
     const FLinearColor Plane = bCircle ? Dim : Laser;
-    Canvas.K2_DrawLine(PlaneIcon + FVector2D(-7., -8.), PlaneIcon + FVector2D(7., -12.), 1.f, Plane);
-    Canvas.K2_DrawLine(PlaneIcon + FVector2D(7., -12.), PlaneIcon + FVector2D(7., 8.), 1.f, Plane);
-    Canvas.K2_DrawLine(PlaneIcon + FVector2D(7., 8.), PlaneIcon + FVector2D(-7., 12.), 1.f, Plane);
-    Canvas.K2_DrawLine(PlaneIcon + FVector2D(-7., 12.), PlaneIcon + FVector2D(-7., -8.), 1.f, Plane);
-    Canvas.K2_DrawLine(PlaneIcon + FVector2D(-7., 2.), PlaneIcon + FVector2D(7., -2.), 1.8f, Plane);
-    DrawArc(Canvas, Reticle + FVector2D(60. * Scale, 0.), 9. * Scale, 0., UE_DOUBLE_PI * 2., bCircle ? Laser : Dim);
+    const auto IconLine = [&](FVector2D Centre, FVector2D A, FVector2D B, float Weight, FLinearColor Color)
+    {
+        Canvas.K2_DrawLine(Centre + A * Scale, Centre + B * Scale, Weight * Scale, Color);
+    };
+    IconLine(PlaneIcon, {-7., -8.}, {7., -12.}, 1.f, Plane);
+    IconLine(PlaneIcon, {7., -12.}, {7., 8.}, 1.f, Plane);
+    IconLine(PlaneIcon, {7., 8.}, {-7., 12.}, 1.f, Plane);
+    IconLine(PlaneIcon, {-7., 12.}, {-7., -8.}, 1.f, Plane);
+    IconLine(PlaneIcon, {-7., 2.}, {7., -2.}, 1.8f, Plane);
+
+    const FVector2D CylinderIcon = Reticle + FVector2D(60. * Scale, 0.);
+    const FLinearColor Cylinder = bCircle ? Laser : Dim;
+    const FVector2D Radii = FVector2D(9., 3.6) * Scale;
+    const FVector2D CapOffset(0., 8.5 * Scale);
+    IconLine(CylinderIcon, {-9., -8.5}, {-9., 8.5}, 1.f, Cylinder);
+    IconLine(CylinderIcon, {9., -8.5}, {9., 8.5}, 1.f, Cylinder);
+    DrawEllipseArc(Canvas, CylinderIcon - CapOffset, Radii, 0., UE_DOUBLE_PI * 2., Cylinder, 1.f * Scale);
+    DrawEllipseArc(Canvas, CylinderIcon + CapOffset, Radii, 0., UE_DOUBLE_PI, Cylinder, 1.f * Scale);
+    DrawEllipseArc(Canvas, CylinderIcon, Radii, 0., UE_DOUBLE_PI * 2., Cylinder, 1.8f * Scale);
 
     const auto WriteLabel = [&](double Offset, const FText& Text)
     {
@@ -351,18 +370,17 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
         Canvas.DrawItem(Label);
     };
     const auto& Preview = Survey.GetPreview();
-    if (bCircle && Preview)
+    if (bCircle)
     {
-        FNumberFormattingOptions Format;
-        Format.MaximumFractionalDigits = 2;
-        const auto Label = Survey.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter
-            ? NSLOCTEXT("ArchitectSurvey", "CircleDiameter", "Circle · Diameter {0} m")
-            : NSLOCTEXT("ArchitectSurvey", "CircleRadius", "Circle · Radius {0} m");
-        WriteLabel(RadialRadius + 7., FText::Format(Label, FText::AsNumber(Preview->SizeCm() / 100., &Format)));
+        if (Preview)
+        {
+            FNumberFormattingOptions Format;
+            Format.MaximumFractionalDigits = 2;
+            WriteLabel(RadialRadius + 7., FText::AsNumber(Preview->SizeCm() / FArchitectCircleGrid::CourseCm, &Format));
+        }
     }
     else
     {
-        WriteLabel(RadialRadius + 7., bCircle ? NSLOCTEXT("ArchitectSurvey", "Circle", "Circle")
-            : NSLOCTEXT("ArchitectSurvey", "Plane", "Single Plane"));
+        WriteLabel(RadialRadius + 7., NSLOCTEXT("ArchitectSurvey", "Plane", "Single Plane"));
     }
 }

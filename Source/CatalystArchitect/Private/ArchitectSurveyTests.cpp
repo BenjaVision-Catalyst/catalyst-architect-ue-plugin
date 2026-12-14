@@ -290,7 +290,8 @@ bool FArchitectSurveyReticleTest::RunTest(const FString&)
     TestNull(TEXT("Looking away leaves the cursor selection alone"),
         ArchitectSurveyDraw::PickGuide(Survey, ToScreen, FVector2D(-10000., -10000.), 12.));
     TestTrue(TEXT("Picking never changes the selected shape"), Survey.GetShape() == EArchitectSurveyShape::Circle);
-    TestTrue(TEXT("Cross selects a mounted guide and adopts its shape"),
+    Survey.SetAiming(false, Foot);
+    TestTrue(TEXT("Cross selects a pointed-to mounted guide and adopts its shape outside aim"),
         Survey.SelectGuide(Plane.Id) && Survey.GetSelectedGuideId() == Plane.Id
         && Survey.GetShape() == EArchitectSurveyShape::SinglePlane);
     Survey.UpdatePreview(Foot, FVector::ZeroVector);
@@ -299,6 +300,7 @@ bool FArchitectSurveyReticleTest::RunTest(const FString&)
     TestTrue(TEXT("Cross again releases the selected guide without removing it"),
         Survey.SelectGuide(Plane.Id) && !Survey.GetSelectedGuideId().IsValid() && Survey.HasGuides());
     TestTrue(TEXT("Cross can select a locked draft as well"), Survey.SelectGuide(Circle.Id));
+    Survey.SetAiming(true, Foot);
     Survey.SelectShape({-1., 0.});
     TestFalse(TEXT("Choosing another shape releases the pinned cursor"), Survey.GetSelectedGuideId().IsValid());
     TestNull(TEXT("A stroke behind the camera cannot be pointed to"),
