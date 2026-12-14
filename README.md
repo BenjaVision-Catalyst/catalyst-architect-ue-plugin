@@ -27,9 +27,9 @@ attaches to terrain or construction. A missed shot leaves the guides locked.
 Tap Square while equipped to set the preview or remove the guide at the
 cursor. Cross pins the guide under the reticle. Point at the same guide and
 press Cross again to release it. While aiming with Circle active, Triangle
-switches between sizing from centre to rim and sizing from rim to rim. The
-upper-right reticle indicator counts whole column steps on the anchor's
-radial layer. A diagonal step counts as one. The far rim snaps to the
+switches the same circle's readout between centre-to-rim radius and rim-to-rim
+diameter. The upper-right reticle indicator counts whole column steps on the
+anchor's radial layer. A diagonal step counts as one. The far rim snaps to the
 column centreline, so the same count can span a different physical width
 on another layer. Holding Square
 for two seconds clears the guides loaded in the tool. Deployed markers keep

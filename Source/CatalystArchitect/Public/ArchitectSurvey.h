@@ -23,15 +23,16 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     FVector Anchor;
     FVector Edge;
     FVector Normal;
-    EArchitectSurveyMeasure Measure = EArchitectSurveyMeasure::Radius;
-    int32 SizeGridUnits = 0;
+    int32 RadiusGridUnits = 0;
 
     static TOptional<FArchitectSurveyGuide> FromAim(EArchitectSurveyShape Shape,
-        const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees,
-        EArchitectSurveyMeasure Measure = EArchitectSurveyMeasure::Radius);
+        const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees);
 
-    FVector AimOrigin() const { return Measure == EArchitectSurveyMeasure::Diameter ? Anchor * 2. - Edge : Anchor; }
-    double SizeCm() const { return FVector::Distance(AimOrigin(), Edge); }
+    double RadiusCm() const { return FVector::Distance(Anchor, Edge); }
+    int32 GridUnits(EArchitectSurveyMeasure Measure) const
+    {
+        return Measure == EArchitectSurveyMeasure::Diameter ? 2 * RadiusGridUnits : RadiusGridUnits;
+    }
     FVector TracePoint(double Fraction) const;
     FVector GlowDirection(const FVector& TracePoint) const;
     int32 TraceSegments() const;
