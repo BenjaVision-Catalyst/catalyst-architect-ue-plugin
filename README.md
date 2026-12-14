@@ -31,10 +31,11 @@ changes where the circle starts. Radius puts the centre at the foot anchor.
 Diameter puts the near rim at the foot anchor, with the centre halfway to the
 aimed rim. In both modes the readout shows the full rim-to-rim diameter.
 Single Plane shows the length from the anchor to the snapped endpoint.
-The upper-right reticle indicator counts whole column steps on the anchor's
-radial layer. A diagonal step counts as one. The far rim snaps to the
-column centreline, so the same count can span a different physical width
-on another layer. Holding Square
+The upper-right reticle readout and the circle symbol stay visible outside aim.
+A dash appears if there is no guide to measure. The readout counts whole column
+steps on the anchor's radial layer. A diagonal step counts as one. The far rim
+snaps to the column centreline, so the same count can span a different physical
+width on another layer. Holding Square
 for two seconds clears the guides loaded in the tool. Deployed markers keep
 their guides. The marker's sphere is the light source. The guides keep the
 geometry and positions set before firing.

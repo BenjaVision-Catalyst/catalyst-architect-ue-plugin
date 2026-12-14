@@ -318,7 +318,7 @@ void ArchitectSurveyDraw::Reticle(UCanvas& Canvas, FVector2D Centre, const FArch
         Line(Rim - AlongEdge * 4.5, Rim + AlongEdge * 4.5, 2.8f);
         Line(Direction * (ReticleRadius - 4.), Rim, 2.8f);
     }
-    if (Survey.IsAiming() && Survey.GetShape() == EArchitectSurveyShape::Circle)
+    if (Survey.GetShape() == EArchitectSurveyShape::Circle)
     {
         constexpr double MeasureRadius = 10.5;
         const double Y = Survey.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter ? -MeasureRadius : 0.;
