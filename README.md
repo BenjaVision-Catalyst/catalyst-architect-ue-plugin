@@ -60,22 +60,23 @@ and cursor white. Looking away restores the selected plane or circle preview.
 Build a planet-grid wall first, or start on clear ground. Mount a circle or a
 rotated line, stow the projector, and equip sandstone or granite. Aim at a
 supporting surface near the blue trace and place with the usual hand trigger.
-Point at the inner or outer face of a brick to place a concentric course. The
-green outline shows the shape ready to place, including any cut against the
-wall or another mounted guide's bricks. Across a subdivision, aim at either half of the face to select its
-corresponding brick.
+Point at the inner or outer face to place a concentric course, or at the top
+or bottom face to add a layer. The green outline shows the new brick and any
+cut against another grid. At a vertical split, aim at either half of the top
+face to choose one of the two finer bricks.
 
-The guide freezes the centre, axis, angular seam and radius. The level
-guide lies at the top of the first brick course. Each course is one metre wide and shares its curved boundary samples with the adjacent
-course. Sector counts double outward as their width reaches the subdivision
-threshold. The innermost course is a single cap. Placed bricks carry their
-circle grid even if the projector guide is cleared. Rotated lines carry a
-rotated copy of the planet grid. Each placed piece retains its grid frame
-when the guide is rotated again.
+The guide freezes the reference centre, axis, angular seam and radius. Its
+rim sits at the top of layer zero. Level circles preserve the same angular
+footprint as they climb. The radius grows along rays from the planet centre,
+and the sector count doubles when the bricks get too wide. The two layers
+use the same fine triangles on their shared face. Rotated circles stack in
+their survey frame at a constant diameter. Ring boundaries share their
+curved samples and the innermost ring is a single cap. Placed bricks retain
+their guide frame after the projector is edited or cleared.
 
 In standalone play, cross-grid fitting subtracts nearby committed brick
 geometry from the proposed piece before its inventory debit. A fully
 obstructed slot or a cut without a single closed solid rejects placement.
 Starting a guide against a committed block requires a shared contact patch.
-Gameplay collision uses the fitted mesh. Circle courses use one axial layer,
-and construction remains local to the play session.
+Gameplay collision uses the fitted mesh. Construction remains local to the
+play session.

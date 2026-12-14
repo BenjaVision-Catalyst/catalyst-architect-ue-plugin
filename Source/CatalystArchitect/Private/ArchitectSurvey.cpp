@@ -490,7 +490,8 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
                 continue;
             }
             const FVector Normal = Guide.OrientedNormal();
-            if (!bIncludeLevel && FVector::DotProduct(Normal, Guide.AimOrigin().GetSafeNormal()) >= MinimumLevelAlignment)
+            const bool bLevel = FVector::DotProduct(Normal, Guide.AimOrigin().GetSafeNormal()) >= MinimumLevelAlignment;
+            if (!bIncludeLevel && bLevel)
             {
                 continue;
             }
@@ -513,7 +514,7 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
             {
                 Best = FArchitectSurveyCircleSnap{Point, {Set.Id,
                     Centre - Normal * FArchitectCircleGrid::CourseCm,
-                    Normal, (Guide.TracePoint(1.) - Centre).GetSafeNormal(), Radius, Guide.TiltDegrees}};
+                    Normal, (Guide.TracePoint(1.) - Centre).GetSafeNormal(), Radius, Guide.TiltDegrees, bLevel}};
                 BestDistanceSquared = DistanceSquared;
             }
         }

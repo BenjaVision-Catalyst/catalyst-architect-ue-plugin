@@ -105,6 +105,8 @@ bool FArchitectBlocksTest::RunTest(const FString&)
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectCircleBricksTest, "Catalyst.Architect.Blocks.CircleCourses",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectCircleLayersTest, "Catalyst.Architect.Blocks.CircleLayers",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FArchitectCircleBricksTest::RunTest(const FString&)
 {
@@ -119,6 +121,7 @@ bool FArchitectCircleBricksTest::RunTest(const FString&)
     const FArchitectCircleGrid Grid{FGuid::NewGuid(), Cell.Center() - Axis * 60. - Ray * 325. - Across * 20.,
         Axis, Ray, 310.};
     const auto First = Grid.At(Grid.Point(310., .02));
+    TestEqual(TEXT("The exact lower face maps to layer zero on a non-cardinal axis"), First.Layer, 0);
     TestTrue(TEXT("The guide is centred on a one-metre course"), Grid.Radius(First.Ring) == 260.
         && Grid.Radius(First.Ring + 1) == 360.);
     TestEqual(TEXT("The next course subdivides into two across this boundary"),
@@ -129,8 +132,8 @@ bool FArchitectCircleBricksTest::RunTest(const FString&)
     {
         const double Turn = (First.Sector + (.25 + Child * .5)) / Grid.Sectors(First.Ring);
         const FVector Normal = (Grid.Point(360., Turn) - Grid.Origin).GetSafeNormal();
-        const auto Outer = Grid.AcrossSide(First, Grid.Point(360., Turn, 80.), Normal);
-        const auto Inner = Grid.AcrossSide(First, Grid.Point(260., Turn, 80.), -Normal);
+        const auto Outer = Grid.AcrossFace(First, Grid.Point(360., Turn, 80.), Normal);
+        const auto Inner = Grid.AcrossFace(First, Grid.Point(260., Turn, 80.), -Normal);
         TestTrue(TEXT("Aim at distinct halves of the split face to select each child"),
             Outer && Outer->Ring == First.Ring + 1 && Outer->Sector == 2 * First.Sector + Child);
         TestTrue(TEXT("Aim inward to select the previous course"), Inner && Inner->Ring == First.Ring - 1);
@@ -204,7 +207,8 @@ bool FArchitectCircleBricksTest::RunTest(const FString&)
         }
         Blocks->Finish(SecondDebit, true);
         const AActor* Fitted = Placed(Planet, FittedTag);
-        if (!TestNotNull(TEXT("A closed cut was committed"), Fitted))
+        if (!TestNotNull(bWallFirst ? TEXT("The circle brick is cut against the wall")
+            : TEXT("The wall brick is cut against the circle"), Fitted))
         {
             return false;
         }
@@ -281,6 +285,121 @@ bool FArchitectCircleBricksTest::RunTest(const FString&)
     CheckRotatedJoin(PlaneTarget, PlanetTarget);
     CheckRotatedJoin(RingTarget, PlaneTarget);
     CheckRotatedJoin(PlaneTarget, RingTarget);
+    return true;
+}
+
+bool FArchitectCircleLayersTest::RunTest(const FString&)
+{
+    constexpr double Course = FArchitectCircleGrid::CourseCm;
+    const FVector Axis = FVector::ForwardVector;
+    const FArchitectCircleGrid Grid{FGuid::NewGuid(), Axis * 99900., Axis, FVector::RightVector,
+        661., FIntPoint::ZeroValue, true};
+    const int32 Ring = Grid.AtLayer(Grid.Point(Grid.GuideRadius, 0., Course), 0).Ring;
+    const FVector Reference = Grid.Point(Grid.GuideRadius, .1, Course);
+    const FVector Higher = Grid.Point(Grid.GuideRadius, .1, Course + 40000.);
+    TestTrue(TEXT("The elevated ring keeps its angular footprint"), Reference.GetSafeNormal().Equals(Higher.GetSafeNormal()));
+    TestTrue(TEXT("A ring at 1400 m is 40 percent wider than at 1000 m"), Higher.Equals(Reference * 1.4));
+    TestFalse(TEXT("A circle cannot claim the planet core"), Grid.IsValidLayer(-999));
+
+    const int32 Coarse = Grid.Sectors(Ring, 0);
+    int32 Split = 1;
+    while (Split <= 6 && Grid.Sectors(Ring, Split) == Coarse)
+    {
+        ++Split;
+    }
+    if (!TestTrue(TEXT("The first widening split doubles the ring"), Split <= 6 && Grid.Sectors(Ring, Split) == 2 * Coarse))
+    {
+        return false;
+    }
+    const FArchitectCircleSlot Parent{Ring, 3, Split - 1};
+    const double Seam = Course * Split;
+    const auto LeftPoint = Grid.Point(Grid.GuideRadius, (Parent.Sector + .25) / Coarse, Seam);
+    const auto RightPoint = Grid.Point(Grid.GuideRadius, (Parent.Sector + .75) / Coarse, Seam);
+    const auto Left = Grid.AcrossFace(Parent, LeftPoint, Axis);
+    const auto Right = Grid.AcrossFace(Parent, RightPoint, Axis);
+    if (!TestTrue(TEXT("Both halves of the top face target separate upper bricks"), Left && Right
+        && *Left == FArchitectCircleSlot{Ring, 2 * Parent.Sector, Split}
+        && *Right == FArchitectCircleSlot{Ring, 2 * Parent.Sector + 1, Split}))
+    {
+        return false;
+    }
+    const auto BelowLeft = Grid.AcrossFace(*Left, LeftPoint, -Axis);
+    const auto BelowRight = Grid.AcrossFace(*Right, RightPoint, -Axis);
+    TestTrue(TEXT("Both finer bottom faces lead to the same lower brick"),
+        BelowLeft && BelowRight && *BelowLeft == Parent && *BelowRight == Parent);
+
+    const FArchitectCircleGrid Free{FGuid::NewGuid(), FVector(100000., 20., 0.), FVector::RightVector, Axis, 661.};
+    const FArchitectCircleSlot FlatSlot{Ring, 0, 0};
+    const auto Below = Free.AcrossFace(FlatSlot, Free.Point(Free.GuideRadius, .25 / Free.Sectors(Ring)), -Free.Axis);
+    TestTrue(TEXT("A rotated circle can stack backwards with its original width"), Below && Below->Layer == -1
+        && Free.Sectors(Ring, Below->Layer) == Free.Sectors(Ring, 0)
+        && (Free.Center(FlatSlot) - Free.Center(*Below)).Equals(Free.Axis * Course));
+
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Blocks = World->GetSubsystem<UArchitectBlockWorld>();
+    auto* Planet = World->SpawnActor<AActor>();
+    TArray<TArray<FVector>> Faces;
+    for (const auto& Slot : {Parent, *Left, *Right})
+    {
+        const auto Request = FGuid::NewGuid();
+        const FArchitectBlockTarget Target{{}, FArchitectCircleTarget{Grid, Slot}};
+        if (!TestTrue(TEXT("Each vertical slot reserves independently"),
+            Blocks->Reserve(*Planet, FTransform::Identity, Target, TEXT("SandstoneBlock"), Request)))
+        {
+            return false;
+        }
+        Blocks->Finish(Request, true);
+        for (TActorIterator<AActor> It(World); It; ++It)
+        {
+            const auto* Guide = Blocks->GuideOf(*Planet, *It);
+            if (!Guide || Guide->Circle->Slot != Slot)
+            {
+                continue;
+            }
+            auto& Face = Faces.AddDefaulted_GetRef();
+            auto* Mesh = CastChecked<UProceduralMeshComponent>(It->GetRootComponent());
+            const auto& Section = *Mesh->GetProcMeshSection(0);
+            for (int32 Index = 0; Index < Section.ProcIndexBuffer.Num(); Index += 3)
+            {
+                FVector Vertices[3];
+                bool bOnFace = true;
+                for (int32 Corner = 0; Corner < 3; ++Corner)
+                {
+                    Vertices[Corner] = Mesh->GetComponentTransform().TransformPosition(
+                        Section.ProcVertexBuffer[Section.ProcIndexBuffer[Index + Corner]].Position);
+                    bOnFace &= FMath::IsNearlyEqual(FVector::DotProduct(Vertices[Corner] - Grid.Origin, Axis), Seam, .001);
+                }
+                if (bOnFace)
+                {
+                    Face.Append(Vertices, 3);
+                }
+            }
+            break;
+        }
+    }
+    if (!TestEqual(TEXT("All three adjoining meshes were placed"), Faces.Num(), 3))
+    {
+        return false;
+    }
+    auto& UpperFaces = Faces[1];
+    UpperFaces.Append(Faces[2]);
+    const auto& LowerFace = Faces[0];
+    bool bCapMeshesMatch = LowerFace.Num() >= 6 && LowerFace.Num() == UpperFaces.Num();
+    for (int32 A = 0; bCapMeshesMatch && A < LowerFace.Num(); A += 3)
+    {
+        bCapMeshesMatch = false;
+        for (int32 B = 0; B < UpperFaces.Num() && !bCapMeshesMatch; B += 3)
+        {
+            for (int32 Corner = 0; Corner < 3; ++Corner)
+            {
+                bCapMeshesMatch |= LowerFace[A].Equals(UpperFaces[B + Corner], .001)
+                    && LowerFace[A + 1].Equals(UpperFaces[B + (Corner + 2) % 3], .001)
+                    && LowerFace[A + 2].Equals(UpperFaces[B + (Corner + 1) % 3], .001);
+            }
+        }
+    }
+    TestTrue(TEXT("The two upper meshes cover the coarse cap with the same oppositely wound triangles"), bCapMeshesMatch);
     return true;
 }
 #endif

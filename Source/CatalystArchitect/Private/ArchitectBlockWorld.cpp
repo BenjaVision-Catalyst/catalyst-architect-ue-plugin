@@ -154,76 +154,131 @@ void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FAr
     }
 }
 
+template <typename FirstPoint, typename SecondPoint, typename Triangle>
+void JoinStrips(int32 FirstSteps, int32 SecondSteps, FirstPoint First, SecondPoint Second, Triangle AddTriangle)
+{
+    int32 A = 0;
+    int32 B = 0;
+    while (A < FirstSteps || B < SecondSteps)
+    {
+        if (A == FirstSteps || (B < SecondSteps && (B + 1) * FirstSteps <= (A + 1) * SecondSteps))
+        {
+            AddTriangle(First(A), Second(B), Second(B + 1));
+            ++B;
+        }
+        else
+        {
+            AddTriangle(First(A), Second(B), First(A + 1));
+            ++A;
+        }
+    }
+}
+
 void BuildWedge(FArchitectBrickMesh& Brick, const FArchitectCircleTarget& Target)
 {
     const auto& Grid = Target.Grid;
     const auto& Slot = Target.Slot;
-    const double Thickness = FArchitectCircleGrid::CourseCm;
+    const int32 Count = Grid.Sectors(Slot.Ring, Slot.Layer);
     const double Inner = Grid.Radius(Slot.Ring);
     const double Outer = Grid.Radius(Slot.Ring + 1);
-    const int32 Count = Grid.Sectors(Slot.Ring);
     const bool bCap = Slot.Ring == 0;
-    const int32 InnerSteps = bCap ? 1 : Grid.BoundarySteps(Slot.Ring) / Count;
-    const int32 OuterSteps = Grid.BoundarySteps(Slot.Ring + 1) / Count;
+    constexpr double Course = FArchitectCircleGrid::CourseCm;
+    const double Lower = Slot.Layer * Course;
+    const double Upper = (Slot.Layer + 1.) * Course;
     const FVector Across = FVector::CrossProduct(Grid.Axis, Grid.FirstRay);
-    const auto InnerPoint = [&](int32 Part, double Height)
+    const auto Triangle = [&](FVector A, FVector B, FVector C, const FVector& Normal, const FVector& U, const FVector& V)
     {
-        return Grid.Point(Inner, (Slot.Sector * InnerSteps + Part) / double(Count * InnerSteps), Height);
-    };
-    const auto OuterPoint = [&](int32 Part, double Height)
-    {
-        return Grid.Point(Outer, (Slot.Sector * OuterSteps + Part) / double(Count * OuterSteps), Height);
-    };
-    const auto EndTriangle = [&](const FVector& A, const FVector& B, const FVector& C, bool bTop)
-    {
-        if ((FVector::DotProduct(FVector::CrossProduct(C - A, B - A), Grid.Axis) > 0.) != bTop)
+        if (FVector::DotProduct(FVector::CrossProduct(C - A, B - A), Normal) < 0.)
         {
-            Brick.Triangle(A, C, B, Grid.FirstRay, Across, Brick.Center);
+            Swap(B, C);
         }
-        else
-        {
-            Brick.Triangle(A, B, C, Grid.FirstRay, Across, Brick.Center);
-        }
+        Brick.Triangle(A, B, C, U, V, Brick.Center);
     };
-    for (double Height : {0., Thickness})
+
+    for (int32 Face : {0, 1})
     {
-        int32 I = 0;
-        int32 O = 0;
-        // Join strips at the angular order of their boundary samples. Either
-        // ring can contribute more samples without a T-junction at the seam.
-        while (O < OuterSteps || (!bCap && I < InnerSteps))
+        const int32 LayerBoundary = Slot.Layer + Face;
+        const double Height = LayerBoundary * Course;
+        const int32 FaceCount = Grid.FaceSectors(Slot.Ring, LayerBoundary);
+        const int32 Children = FaceCount / Count;
+        const int32 InnerSteps = bCap ? 0 : Grid.BoundarySteps(Slot.Ring, LayerBoundary) / FaceCount;
+        const int32 OuterSteps = Grid.BoundarySteps(Slot.Ring + 1, LayerBoundary) / FaceCount;
+        const FVector Normal = Face == 0 ? -Grid.Axis : Grid.Axis;
+        // Tessellate the coarse cap as the same faces its finer neighbours use.
+        for (int32 Child = Slot.Sector * Children; Child < (Slot.Sector + 1) * Children; ++Child)
         {
-            if (bCap || (O < OuterSteps && (O + 1) * InnerSteps <= (I + 1) * OuterSteps))
+            JoinStrips(InnerSteps, OuterSteps, [&](int32 Step)
             {
-                EndTriangle(InnerPoint(I, Height), OuterPoint(O, Height), OuterPoint(O + 1, Height), Height > 0.);
-                ++O;
-            }
-            else
+                const double Turn = bCap ? 0. : (Child * InnerSteps + Step) / double(FaceCount * InnerSteps);
+                return Grid.Point(Inner, Turn, Height);
+            }, [&](int32 Step)
             {
-                EndTriangle(InnerPoint(I, Height), OuterPoint(O, Height), InnerPoint(I + 1, Height), Height > 0.);
-                ++I;
-            }
+                return Grid.Point(Outer, (Child * OuterSteps + Step) / double(FaceCount * OuterSteps), Height);
+            }, [&](const FVector& A, const FVector& B, const FVector& C)
+            {
+                Triangle(A, B, C, Normal, Grid.FirstRay, Across);
+            });
         }
     }
-    const auto Wall = [&](const FVector& A, const FVector& B, const FVector& TopA, const FVector& TopB)
+
+    const auto WallQuad = [&](const FVector& A, const FVector& B, const FVector& TopA, const FVector& TopB)
     {
         const FVector Tangent = (B - A).GetSafeNormal();
         Brick.Triangle(A, TopA, TopB, Tangent, Grid.Axis, Brick.Center);
         Brick.Triangle(A, TopB, B, Tangent, Grid.Axis, Brick.Center);
     };
-    for (int32 O = 0; O < OuterSteps; ++O)
+    const auto CurvedFace = [&](int32 RingBoundary, double Radius, double Sign)
     {
-        Wall(OuterPoint(O, 0.), OuterPoint(O + 1, 0.), OuterPoint(O, Thickness), OuterPoint(O + 1, Thickness));
-    }
+        const int32 LowerSteps = Grid.BoundarySteps(RingBoundary, Slot.Layer) / Count;
+        const int32 UpperSteps = Grid.BoundarySteps(RingBoundary, Slot.Layer + 1) / Count;
+        const auto AtLower = [&](int32 Step)
+        {
+            return Grid.Point(Radius, (Slot.Sector * LowerSteps + Step) / double(Count * LowerSteps), Lower);
+        };
+        const auto AtUpper = [&](int32 Step)
+        {
+            return Grid.Point(Radius, (Slot.Sector * UpperSteps + Step) / double(Count * UpperSteps), Upper);
+        };
+        if (LowerSteps == UpperSteps)
+        {
+            // Keep the established quad diagonals on regular course walls.
+            for (int32 Step = 0; Step < LowerSteps; ++Step)
+            {
+                const int32 A = Step + (Sign < 0. ? 1 : 0);
+                const int32 B = Step + (Sign > 0. ? 1 : 0);
+                WallQuad(AtLower(A), AtLower(B), AtUpper(A), AtUpper(B));
+            }
+            return;
+        }
+        JoinStrips(LowerSteps, UpperSteps, AtLower, AtUpper, [&](const FVector& A, const FVector& B, const FVector& C)
+        {
+            // The orientation also works for a circle whose centre is offset
+            // from the planet axis, such as a circle set in Diameter mode.
+            const FVector Centre = Grid.Point(0., 0., FVector::DotProduct(A - Grid.Origin, Grid.Axis));
+            const FVector Out = (A - Centre).GetSafeNormal();
+            Triangle(A, B, C, Out * Sign, FVector::CrossProduct(Grid.Axis, Out).GetSafeNormal(), Grid.Axis);
+        });
+    };
+    CurvedFace(Slot.Ring + 1, Outer, 1.);
     if (!bCap)
     {
-        for (int32 I = 0; I < InnerSteps; ++I)
+        CurvedFace(Slot.Ring, Inner, -1.);
+        for (int32 Side : {0, 1})
         {
-            Wall(InnerPoint(I + 1, 0.), InnerPoint(I, 0.), InnerPoint(I + 1, Thickness), InnerPoint(I, Thickness));
+            const double Turn = (Slot.Sector + Side) / double(Count);
+            const FVector A = Grid.Point(Inner, Turn, Lower);
+            const FVector B = Grid.Point(Outer, Turn, Lower);
+            const FVector TopA = Grid.Point(Inner, Turn, Upper);
+            const FVector TopB = Grid.Point(Outer, Turn, Upper);
+            if (Side == 0)
+            {
+                WallQuad(A, B, TopA, TopB);
+            }
+            else
+            {
+                WallQuad(B, A, TopB, TopA);
+            }
         }
-        Wall(InnerPoint(0, 0.), OuterPoint(0, 0.), InnerPoint(0, Thickness), OuterPoint(0, Thickness));
-        Wall(OuterPoint(OuterSteps, 0.), InnerPoint(InnerSteps, 0.),
-            OuterPoint(OuterSteps, Thickness), InnerPoint(InnerSteps, Thickness));
     }
 }
 
@@ -403,7 +458,7 @@ bool UArchitectBlockWorld::IsOccupied(const AActor& Planet, const FArchitectCell
 bool UArchitectBlockWorld::HasCourseNeighbor(const AActor& Planet, const FArchitectCircleTarget& Target) const
 {
     const auto* State = Planets.Find(FObjectKey(&Planet));
-    const int32 Count = Target.Grid.Sectors(Target.Slot.Ring);
+    const int32 Count = Target.Grid.Sectors(Target.Slot.Ring, Target.Slot.Layer);
     if (!State || Count == 1)
     {
         return false;
@@ -451,6 +506,10 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
     Brick->Center = Target.Center();
     if (Target.Circle)
     {
+        if (!Target.Circle->Grid.IsValidLayer(Target.Circle->Slot.Layer))
+        {
+            return false;
+        }
         BuildWedge(*Brick, *Target.Circle);
     }
     else
