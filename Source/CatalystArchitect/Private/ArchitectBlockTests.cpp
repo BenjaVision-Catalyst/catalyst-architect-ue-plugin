@@ -274,8 +274,10 @@ bool FArchitectCircleBricksTest::RunTest(const FString&)
     const FVector Pivot = Cell.Center();
     const FArchitectCircleGrid TiltedRing{Grid.Id, Pivot + Tilt.RotateVector(Grid.Origin - Pivot),
         Tilt.RotateVector(Axis), Tilt.RotateVector(Ray), Grid.GuideRadius, FIntPoint(0, 15)};
-    const FArchitectPlaneGrid TiltedPlane{FGuid::NewGuid(), Pivot - Across * 180. + Axis * 85.,
-        FQuat(Ray, FMath::DegreesToRadians(-15.)), FIntPoint(0, -15)};
+    const FVector PlanePivot = Pivot - Across * 180. + Axis * 85.;
+    const FQuat PlaneRotation(Ray, FMath::DegreesToRadians(-15.));
+    const FArchitectSurveyCellGrid TiltedPlane{FGuid::NewGuid(),
+        FTransform(PlaneRotation, PlanePivot - PlaneRotation.RotateVector(PlanePivot)), FIntPoint(0, -15)};
     const FArchitectBlockTarget RingTarget{{}, FArchitectCircleTarget{TiltedRing, First}};
     const FArchitectBlockTarget PlaneTarget{Cell, {}, TiltedPlane};
     const FArchitectBlockTarget PlanetTarget{Cell, {}};
@@ -285,6 +287,51 @@ bool FArchitectCircleBricksTest::RunTest(const FString&)
     CheckRotatedJoin(PlaneTarget, PlanetTarget);
     CheckRotatedJoin(RingTarget, PlaneTarget);
     CheckRotatedJoin(PlaneTarget, RingTarget);
+    const FVector SphereCenter = Cell.Center() - Axis * 250. - Across * 35.;
+    const FArchitectSurveyCellGrid Sphere{FGuid::NewGuid(), FTransform(Tilt, SphereCenter), {0, 15}, true};
+    const FArchitectBlockTarget SphereTarget{Sphere.At(Cell.Center()), {}, Sphere};
+    CheckRotatedJoin(PlanetTarget, SphereTarget);
+    CheckRotatedJoin(SphereTarget, PlanetTarget);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSphereLayersTest, "Catalyst.Architect.Blocks.SphereLayers",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectSphereLayersTest::RunTest(const FString&)
+{
+    const FQuat Rotation(FVector::UpVector, .31);
+    const FArchitectSurveyCellGrid Grid{FGuid::NewGuid(), FTransform(Rotation, FVector(100000., 200., 300.)), {15, 0}, true};
+    const FArchitectCell Parent{0, 2, 3, 1};
+    const FVector SeamDirection = FVector(-1., 1., 0.).GetSafeNormal();
+    const FVector Seam = Grid.Point(Parent.Point(4., 1.5, 250.));
+    const auto Adjacent = Grid.AcrossFace(Parent, Seam, Rotation.RotateVector(SeamDirection));
+    TestTrue(TEXT("A sideways placement wraps onto the next cube face in the same shell"),
+        Adjacent && Adjacent->RadiusMeters == 2 && Adjacent->Face == 2);
+    if (Adjacent)
+    {
+        const auto Back = Grid.AcrossFace(*Adjacent, Seam, Rotation.RotateVector(-SeamDirection));
+        TestTrue(TEXT("The seam can be crossed in both directions"), Back && *Back == Parent);
+    }
+
+    TSet<FArchitectCell> Children;
+    for (const double U : {3.25, 3.75})
+    {
+        for (const double V : {1.25, 1.75})
+        {
+            const FVector Hit = Parent.Point(U, V, 296.);
+            const FVector Normal = Rotation.RotateVector(Hit.GetSafeNormal());
+            const auto Child = Grid.AcrossFace(Parent, Grid.Point(Hit), Normal);
+            if (!TestTrue(TEXT("An outer chord hit resolves to the next shell"), Child && Child->RadiusMeters == 3))
+            {
+                return false;
+            }
+            Children.Add(*Child);
+            const auto Back = Grid.AcrossFace(*Child, Grid.Point(Hit), -Normal);
+            TestTrue(TEXT("The finer cell places inward onto its exact parent"), Back && *Back == Parent);
+        }
+    }
+    TestEqual(TEXT("One outward face leads to four distinct finer cells"), Children.Num(), 4);
     return true;
 }
 

@@ -28,32 +28,33 @@ struct CATALYSTARCHITECT_API FArchitectCell
     }
 };
 
-struct FArchitectPlaneGrid
+struct CATALYSTARCHITECT_API FArchitectSurveyCellGrid
 {
     FGuid Id;
-    FVector Pivot;
-    FQuat Rotation;
+    FTransform BodyFromGrid;
     FIntPoint TiltDegrees;
+    bool bSphere = false;
 
-    FVector Point(const FVector& Source) const { return Pivot + Rotation.RotateVector(Source - Pivot); }
-    FVector SourcePoint(const FVector& Point) const { return Pivot + Rotation.UnrotateVector(Point - Pivot); }
+    FVector Point(const FVector& Source) const { return BodyFromGrid.TransformPositionNoScale(Source); }
+    FVector SourcePoint(const FVector& Point) const { return BodyFromGrid.InverseTransformPositionNoScale(Point); }
     FArchitectCell At(const FVector& BodyPoint) const { return FArchitectCell::At(SourcePoint(BodyPoint)); }
+    TOptional<FArchitectCell> AcrossFace(const FArchitectCell& From, const FVector& Hit, const FVector& Normal) const;
 };
 
 struct FArchitectBlockTarget
 {
     FArchitectCell Cell;
     TOptional<FArchitectCircleTarget> Circle;
-    TOptional<FArchitectPlaneGrid> Plane;
+    TOptional<FArchitectSurveyCellGrid> CellGrid;
 
     FVector Center() const
     {
-        return Circle ? Circle->Grid.Center(Circle->Slot) : (Plane ? Plane->Point(Cell.Center()) : Cell.Center());
+        return Circle ? Circle->Grid.Center(Circle->Slot) : (CellGrid ? CellGrid->Point(Cell.Center()) : Cell.Center());
     }
-    FGuid GridId() const { return Circle ? Circle->Grid.Id : (Plane ? Plane->Id : FGuid()); }
+    FGuid GridId() const { return Circle ? Circle->Grid.Id : (CellGrid ? CellGrid->Id : FGuid()); }
     FIntPoint GridTilt() const
     {
-        return Circle ? Circle->Grid.TiltDegrees : (Plane ? Plane->TiltDegrees : FIntPoint::ZeroValue);
+        return Circle ? Circle->Grid.TiltDegrees : (CellGrid ? CellGrid->TiltDegrees : FIntPoint::ZeroValue);
     }
     bool SharesGrid(const FArchitectBlockTarget& Other) const
     {

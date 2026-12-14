@@ -85,7 +85,7 @@ void AddTraceSegment(TArray<FCanvasUVTri>& Triangles, const FVector& A, const FV
     Second.V0_Color = Second.V1_Color = Second.V2_Color = Color;
 }
 
-void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSurveyGuide& Guide,
+void GuideStroke(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSurveyGuide& Guide, int32 Stroke,
     TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color, float Opacity, double GlowScale,
     const FVector* MountPoint)
 {
@@ -93,7 +93,7 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
     {
         return;
     }
-    const bool bCircle = Guide.Shape == EArchitectSurveyShape::Circle;
+    const bool bClosed = Guide.Shape != EArchitectSurveyShape::SinglePlane;
     const double GuideSpanCm = FVector::Distance(Guide.Anchor, Guide.Edge);
     const double CoreCm = GlowScale * 18.;
     // Keep the soft outer edges in place during the brief flash at the trace.
@@ -107,7 +107,7 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
     // The mounting beam only hints at the emitter. The guide surface carries the shape.
     const int32 Emitter = MountPoint
         ? AddHazeVertex(Haze, Project(*MountPoint), Color.CopyWithNewOpacity(.012f * Color.A)) : INDEX_NONE;
-    const int32 Segments = bCircle ? Guide.TraceSegments() : FMath::Max(4, Guide.TraceSegments());
+    const int32 Segments = FMath::Max(4, Guide.TraceSegments());
     FCanvasTriangleItem Trace(FVector2D::ZeroVector, FVector2D::ZeroVector, FVector2D::ZeroVector, GWhiteTexture);
     Trace.BlendMode = SE_BLEND_Translucent;
     Trace.TriangleList.Reset(2 * Segments);
@@ -118,11 +118,11 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
     for (int32 Index = 0; Index <= Segments; ++Index)
     {
         const double Fraction = double(Index) / Segments;
-        const FVector Point = Guide.TracePoint(Fraction);
+        const FVector Point = Guide.TracePoint(Fraction, Stroke);
         const FVector Centre = Project(Point);
         const FVector Screen = Canvas.Project(Centre, true);
         const FVector Axial = Guide.GlowDirection(Point);
-        const float EndFade = bCircle ? 1.f : FMath::Lerp(.25f, 1.f,
+        const float EndFade = bClosed ? 1.f : FMath::Lerp(.25f, 1.f,
             FMath::SmoothStep(0., 50., GuideSpanCm * FMath::Min(Fraction, 1. - Fraction)));
         const int32 Row = Haze.Vertices.Num();
         for (int32 Band = 0; Band < UE_ARRAY_COUNT(Offsets); ++Band)
@@ -156,6 +156,18 @@ void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSu
         Canvas.DrawItem(Trace);
     }
 }
+
+void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSurveyGuide& Survey,
+    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color, float Opacity, double GlowScale,
+    const FVector* MountPoint)
+{
+    GuideStroke(Canvas, Haze, Survey, 0, Project, Color, Opacity, GlowScale, MountPoint);
+    for (int32 Stroke = 1; Stroke < Survey.TraceCount(); ++Stroke)
+    {
+        GuideStroke(Canvas, Haze, Survey, Stroke, Project, Color.CopyWithNewOpacity(Color.A * .55f),
+            Opacity, GlowScale, nullptr);
+    }
+}
 }
 
 const FArchitectSurveySetGuide* ArchitectSurveyDraw::PickGuide(const FArchitectSurveySession& Survey,
@@ -169,28 +181,31 @@ const FArchitectSurveySetGuide* ArchitectSurveyDraw::PickGuide(const FArchitectS
     {
         const auto& Guide = Set.Guide;
         const int32 Segments = Guide.TraceSegments();
-        FVector Previous = ToScreen(Guide.TracePoint(0.));
-        for (int32 Step = 1; Step <= Segments; ++Step)
+        for (int32 Stroke = 0; Stroke < Guide.TraceCount(); ++Stroke)
         {
-            const FVector Screen = ToScreen(Guide.TracePoint(double(Step) / Segments));
-            if (IsVisibleSegment(Previous, Screen))
+            FVector Previous = ToScreen(Guide.TracePoint(0., Stroke));
+            for (int32 Step = 1; Step <= Segments; ++Step)
             {
-                const FVector2D Start(Previous);
-                const FVector2D Direction = FVector2D(Screen) - Start;
-                const double LengthSquared = Direction.SquaredLength();
-                const double Along = LengthSquared > UE_DOUBLE_SMALL_NUMBER
-                    ? FMath::Clamp(FVector2D::DotProduct(Reticle - Start, Direction) / LengthSquared, 0., 1.) : 0.;
-                const double Distance = FVector2D::DistSquared(Reticle, Start + Direction * Along);
-                const double Depth = FMath::Lerp(Previous.Z, Screen.Z, Along);
-                if (Distance <= RadiusSquared && (!Pointed || Distance < BestDistance
-                    || (FMath::IsNearlyEqual(Distance, BestDistance) && Depth > BestDepth)))
+                const FVector Screen = ToScreen(Guide.TracePoint(double(Step) / Segments, Stroke));
+                if (IsVisibleSegment(Previous, Screen))
                 {
-                    Pointed = &Set;
-                    BestDistance = Distance;
-                    BestDepth = Depth;
+                    const FVector2D Start(Previous);
+                    const FVector2D Direction = FVector2D(Screen) - Start;
+                    const double LengthSquared = Direction.SquaredLength();
+                    const double Along = LengthSquared > UE_DOUBLE_SMALL_NUMBER
+                        ? FMath::Clamp(FVector2D::DotProduct(Reticle - Start, Direction) / LengthSquared, 0., 1.) : 0.;
+                    const double Distance = FVector2D::DistSquared(Reticle, Start + Direction * Along);
+                    const double Depth = FMath::Lerp(Previous.Z, Screen.Z, Along);
+                    if (Distance <= RadiusSquared && (!Pointed || Distance < BestDistance
+                        || (FMath::IsNearlyEqual(Distance, BestDistance) && Depth > BestDepth)))
+                    {
+                        Pointed = &Set;
+                        BestDistance = Distance;
+                        BestDepth = Depth;
+                    }
                 }
+                Previous = Screen;
             }
-            Previous = Screen;
         }
     };
     for (const auto& Guide : Survey.GetLockedGuides())
@@ -318,11 +333,16 @@ void ArchitectSurveyDraw::Reticle(UCanvas& Canvas, FVector2D Centre, const FArch
         Line(Rim - AlongEdge * 4.5, Rim + AlongEdge * 4.5, 2.8f);
         Line(Direction * (ReticleRadius - 4.), Rim, 2.8f);
     }
-    if (Survey.GetShape() == EArchitectSurveyShape::Circle)
+    if (Survey.HasDiameterControl())
     {
         constexpr double MeasureRadius = 10.5;
         const double Y = Survey.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter ? -MeasureRadius : 0.;
         Ring(FVector2D(0., Y), MeasureRadius, Accent);
+        if (Survey.GetShape() == EArchitectSurveyShape::Sphere)
+        {
+            DrawEllipseArc(Canvas, Centre + FVector2D(0., Y) * Scale, FVector2D(MeasureRadius, 3.) * Scale,
+                0., UE_DOUBLE_PI * 2., Accent, .9f * Scale);
+        }
     }
     if (Survey.IsRotating() && Survey.GetPreview())
     {
@@ -362,12 +382,15 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
     }
     const double Scale = SurveyScale(Canvas);
     const bool bCircle = Survey.GetShape() == EArchitectSurveyShape::Circle;
+    const bool bSphere = Survey.GetShape() == EArchitectSurveyShape::Sphere;
     const FLinearColor Dim(.38f, .46f, .48f);
-    DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * .60, UE_DOUBLE_PI * .80, bCircle ? Dim : Laser);
+    const FLinearColor Plane = Survey.GetShape() == EArchitectSurveyShape::SinglePlane ? Laser : Dim;
+    const FLinearColor Sphere = bSphere ? Laser : Dim;
+    DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * .60, UE_DOUBLE_PI * .80, Plane);
     DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * -.40, UE_DOUBLE_PI * .80, bCircle ? Laser : Dim);
+    DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * -.58, UE_DOUBLE_PI * .16, Sphere);
 
     const FVector2D PlaneIcon = Reticle + FVector2D(-60. * Scale, 0.);
-    const FLinearColor Plane = bCircle ? Dim : Laser;
     const auto IconLine = [&](FVector2D Centre, FVector2D A, FVector2D B, float Weight, FLinearColor Color)
     {
         Canvas.K2_DrawLine(Centre + A * Scale, Centre + B * Scale, Weight * Scale, Color);
@@ -387,4 +410,9 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
     DrawEllipseArc(Canvas, CylinderIcon - CapOffset, Radii, 0., UE_DOUBLE_PI * 2., Cylinder, 1.f * Scale);
     DrawEllipseArc(Canvas, CylinderIcon + CapOffset, Radii, 0., UE_DOUBLE_PI, Cylinder, 1.f * Scale);
     DrawEllipseArc(Canvas, CylinderIcon, Radii, 0., UE_DOUBLE_PI * 2., Cylinder, 1.8f * Scale);
+
+    const FVector2D SphereIcon = Reticle + FVector2D(0., -60. * Scale);
+    DrawArc(Canvas, SphereIcon, 10.5 * Scale, 0., UE_DOUBLE_PI * 2., Sphere, 1.f * Scale);
+    DrawEllipseArc(Canvas, SphereIcon, FVector2D(10.5, 3.4) * Scale, 0., UE_DOUBLE_PI * 2., Sphere, 1.f * Scale);
+    DrawEllipseArc(Canvas, SphereIcon, FVector2D(4., 10.5) * Scale, 0., UE_DOUBLE_PI * 2., Sphere, .8f * Scale);
 }

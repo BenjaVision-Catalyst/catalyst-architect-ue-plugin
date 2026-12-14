@@ -7,7 +7,8 @@ struct FHitResult;
 enum class EArchitectSurveyShape : uint8
 {
     SinglePlane,
-    Circle
+    Circle,
+    Sphere
 };
 
 enum class EArchitectSurveyMeasure : uint8
@@ -39,7 +40,8 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     void SetTilt(FIntPoint Degrees);
     FVector OrientedPoint(const FVector& Point) const;
     FVector OrientedNormal() const { return Tilt.RotateVector(Normal); }
-    FVector TracePoint(double Fraction) const;
+    FVector TracePoint(double Fraction, int32 Trace = 0) const;
+    int32 TraceCount() const { return Shape == EArchitectSurveyShape::Sphere ? 3 : 1; }
     FVector GlowDirection(const FVector& TracePoint) const;
     int32 TraceSegments() const;
     bool Overlaps(const FArchitectSurveyGuide& Other) const;
@@ -72,10 +74,10 @@ struct FArchitectSurveyCircleSnap
     FArchitectCircleGrid Grid;
 };
 
-struct FArchitectSurveyPlaneSnap
+struct FArchitectSurveyCellSnap
 {
     FVector Point;
-    FArchitectPlaneGrid Grid;
+    FArchitectSurveyCellGrid Grid;
 };
 
 enum class EArchitectSurveyEdit : uint8
@@ -110,12 +112,15 @@ public:
     TOptional<double> GetClearHoldProgress(double Now) const;
     TOptional<FArchitectSurveyCircleSnap> SnapToMountedCircle(const FVector& BodySurfacePoint,
         const FArchitectBlockTarget* ExcludedGrid = nullptr, bool bIncludeLevel = true) const;
-    TOptional<FArchitectSurveyPlaneSnap> SnapToMountedPlane(const FVector& BodySurfacePoint,
+    TOptional<FArchitectSurveyCellSnap> SnapToMountedPlane(const FVector& BodySurfacePoint,
+        const FArchitectBlockTarget* ExcludedGrid = nullptr) const;
+    TOptional<FArchitectSurveyCellSnap> SnapToMountedSphere(const FVector& BodySurfacePoint,
         const FArchitectBlockTarget* ExcludedGrid = nullptr) const;
 
     bool IsAiming() const { return AimAnchor.IsSet(); }
     bool IsRotating() const { return bRotating; }
     EArchitectSurveyShape GetShape() const { return Shape; }
+    bool HasDiameterControl() const { return Shape != EArchitectSurveyShape::SinglePlane; }
     EArchitectSurveyMeasure GetCircleMeasure() const { return CircleMeasure; }
     const FGuid& GetSelectedGuideId() const { return SelectedGuideId; }
     const TOptional<FArchitectSurveyGuide>& GetPreview() const { return Preview; }

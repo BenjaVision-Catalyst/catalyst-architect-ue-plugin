@@ -70,7 +70,7 @@ const TCHAR* MaterialPath(FName Definition)
         : TEXT("/Game/Catalyst/MaterialsTextures/Surfaces/Rock/Granite/GraniteRock_visscjf/Materials/MI_Granite_Rock_visscjf_4K.MI_Granite_Rock_visscjf_4K");
 }
 
-void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FArchitectPlaneGrid* Grid)
+void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FArchitectSurveyCellGrid* Grid)
 {
     const auto Triangle = [&](FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis)
     {
@@ -84,8 +84,8 @@ void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FAr
         {
             Swap(B, C);
         }
-        Brick.Triangle(A, B, C, Grid ? Grid->Rotation.RotateVector(UAxis) : UAxis,
-            Grid ? Grid->Rotation.RotateVector(VAxis) : VAxis);
+        Brick.Triangle(A, B, C, Grid ? Grid->BodyFromGrid.TransformVectorNoScale(UAxis) : UAxis,
+            Grid ? Grid->BodyFromGrid.TransformVectorNoScale(VAxis) : VAxis);
     };
     if (Cell.RadiusMeters == 0)
     {
@@ -437,6 +437,31 @@ int32 FArchitectCell::ColumnStepsTo(const FArchitectCell& Other) const
     return 2 * Count - FMath::Max(FMath::Abs(A[SideA] + B[SideA]), FMath::Abs(A[SideB] + B[SideB])) / 2;
 }
 
+TOptional<FArchitectCell> FArchitectSurveyCellGrid::AcrossFace(const FArchitectCell& From,
+    const FVector& Hit, const FVector& Normal) const
+{
+    constexpr double ProbeCm = 2.;
+    if (!bSphere)
+    {
+        const FArchitectCell Next = At(Hit + Normal * ProbeCm);
+        return Next == From ? TOptional<FArchitectCell>() : Next;
+    }
+    const FVector LocalHit = SourcePoint(Hit);
+    const FVector LocalNormal = BodyFromGrid.InverseTransformVectorNoScale(Normal);
+    const double RadialAlignment = FVector::DotProduct(LocalHit.GetSafeNormal(), LocalNormal);
+    // Mesh faces are chordal. Use the struck shell and the face direction so
+    // a hit just inside the analytic sphere still crosses its outer face.
+    const bool bRadial = FMath::Abs(RadialAlignment) >= .7;
+    const int32 Shell = From.RadiusMeters + (bRadial ? (RadialAlignment > 0. ? 1 : -1) : 0);
+    if (Shell < 0)
+    {
+        return {};
+    }
+    const FVector Direction = (bRadial ? LocalHit : LocalHit + LocalNormal * ProbeCm).GetSafeNormal();
+    const FArchitectCell Next = FArchitectCell::At(Direction * ((Shell + .5) * CourseCm));
+    return Next == From ? TOptional<FArchitectCell>() : Next;
+}
+
 bool UArchitectBlockWorld::IsBlockDefinition(FName Definition)
 {
     return Definition == Sandstone || Definition == Granite;
@@ -514,7 +539,7 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
     }
     else
     {
-        BuildCell(*Brick, Target.Cell, Target.Plane ? &*Target.Plane : nullptr);
+        BuildCell(*Brick, Target.Cell, Target.CellGrid ? &*Target.CellGrid : nullptr);
     }
     // Prevent two unconfirmed pieces on different grids from claiming the same space.
     for (const auto& Entry : Pending)
@@ -741,9 +766,9 @@ void UArchitectBlockWorld::Finish(const FGuid& Request, bool bConfirmed)
         {
             Block->Tags.Add(TEXT("CatalystArchitectCircleBrick"));
         }
-        else if (Reserved.Target.Plane)
+        else if (Reserved.Target.CellGrid)
         {
-            Block->Tags.Add(TEXT("CatalystArchitectPlaneBrick"));
+            Block->Tags.Add(Reserved.Target.CellGrid->bSphere ? TEXT("CatalystArchitectSphereBrick") : TEXT("CatalystArchitectPlaneBrick"));
         }
         else
         {

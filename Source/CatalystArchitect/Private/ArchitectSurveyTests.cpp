@@ -16,6 +16,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyCircleSnapTest, "Catalyst.Archi
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyRotateTest, "Catalyst.Architect.Survey.RotateGuide",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveySphereTest, "Catalyst.Architect.Survey.MountedSpherePlacement",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 namespace
 {
@@ -583,13 +585,69 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     TestEqual(TEXT("The tilted line mounts"), MountImmediately(Survey, Mount), 1);
     const auto PlaneSnap = Survey.SnapToMountedPlane(NearLine);
     TestTrue(TEXT("A tilted line snaps to its transformed planet grid"), PlaneSnap && PlaneSnap->Point.Equals(AlongTrace)
-        && PlaneSnap->Grid.Rotation.Equals(PlaneGuide.Tilt));
+        && PlaneSnap->Grid.BodyFromGrid.GetRotation().Equals(PlaneGuide.Tilt));
     if (PlaneSnap)
     {
         const FArchitectBlockTarget Struck{{}, {}, PlaneSnap->Grid};
         TestFalse(TEXT("The struck grid is excluded so other guides can seed a join"),
             Survey.SnapToMountedPlane(NearLine, &Struck).IsSet());
     }
+    return true;
+}
+
+bool FArchitectSurveySphereTest::RunTest(const FString&)
+{
+    const FArchitectCell Foot{0, 1000, 1024, 1024};
+    const FVector Anchor = Foot.Center().GetSafeNormal() * 100100.;
+    const FVector Bearing = FVector::VectorPlaneProject(FVector::RightVector, Anchor.GetSafeNormal()).GetSafeNormal();
+    const FVector Aim = Anchor + Bearing * 420.;
+    FArchitectSurveySession Survey;
+    Survey.SetAiming(true, Foot);
+    Survey.SelectShape({0., 1.});
+    Survey.UpdatePreview(Foot, Aim);
+    if (!TestTrue(TEXT("The upper radial choice previews a sphere with its centre at the foot anchor"),
+        Survey.GetPreview() && Survey.GetPreview()->Shape == EArchitectSurveyShape::Sphere
+        && Survey.GetPreview()->Anchor.Equals(Anchor) && Survey.GetPreview()->GridUnits == 8))
+    {
+        return false;
+    }
+    Survey.ToggleCircleMeasure();
+    Survey.UpdatePreview(Foot, Aim);
+    const auto Guide = *Survey.GetPreview();
+    TestTrue(TEXT("Diameter mode puts the near edge at the foot anchor and displays the full diameter"),
+        Guide.GridUnits == 4 && Guide.AimOrigin().Equals(Anchor) && FMath::IsNearlyEqual(Guide.RadiusCm(), 200.));
+    Survey.SetAiming(false, Foot);
+    Survey.ToggleRotation();
+    Survey.UpdateRotation({1., 1.}, 1.);
+    const auto Rotated = *Survey.GetPreview();
+    TestTrue(TEXT("Rotation moves the sphere seams without moving or resizing the sphere"),
+        Rotated.Anchor == Guide.Anchor && Rotated.GridUnits == Guide.GridUnits && Rotated.Overlaps(Guide)
+        && !Rotated.TracePoint(0.).Equals(Guide.TracePoint(0.)));
+    for (int32 Trace = 0; Trace < Rotated.TraceCount(); ++Trace)
+    {
+        TestTrue(TEXT("Every stroke closes on itself and lies on the projected shell"),
+            Rotated.TracePoint(0., Trace).Equals(Rotated.TracePoint(1., Trace))
+            && FMath::IsNearlyEqual(FVector::Dist(Rotated.TracePoint(.275, Trace), Rotated.Anchor), 200.));
+    }
+    const FVector Rim = Rotated.TracePoint(.25, 1);
+    const FVector Ray = (Rim - Rotated.Anchor).GetSafeNormal();
+    TestFalse(TEXT("A sphere preview cannot snap a block"), Survey.SnapToMountedSphere(Rim).IsSet());
+    Survey.UpdateSquare(true, 1.1);
+    Survey.UpdateSquare(false, 1.2);
+    FHitResult Mount;
+    Mount.bBlockingHit = true;
+    Mount.ImpactPoint = Aim;
+    Mount.ImpactNormal = Guide.Normal;
+    Survey.SetAiming(true, Foot);
+    TestEqual(TEXT("The configured sphere deploys"), MountImmediately(Survey, Mount), 1);
+    const auto Snap = Survey.SnapToMountedSphere(Rim - Ray * 25.);
+    if (TestTrue(TEXT("The deployed sphere snaps outside the equator and retains its own grid centre"),
+        Snap && Snap->Point.Equals(Rim) && Snap->Grid.bSphere
+        && Snap->Grid.SourcePoint(Rotated.Anchor).IsNearlyZero()))
+    {
+        TestEqual(TEXT("The first brick sits inside the projected shell"), Snap->Grid.At(Rim - Ray * 50.).RadiusMeters, 1);
+    }
+    TestFalse(TEXT("A surface out of range of the shell cannot snap"), Survey.SnapToMountedSphere(Rim + Ray * 55.).IsSet());
     return true;
 }
 
