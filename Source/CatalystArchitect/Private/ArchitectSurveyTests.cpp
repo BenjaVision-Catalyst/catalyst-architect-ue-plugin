@@ -150,6 +150,8 @@ bool FArchitectSurveyTest::RunTest(const FString&)
         return false;
     }
     const auto DiameterGuide = *Measurement.GetPreview();
+    TestTrue(TEXT("Radius and diameter use the same whole grid span between the snapped columns"),
+        RadiusGuide.SizeGridUnits > 0 && DiameterGuide.SizeGridUnits == RadiusGuide.SizeGridUnits);
     TestTrue(TEXT("Diameter uses the foot cell and the snapped target as opposite rim points"),
         DiameterGuide.AimOrigin().Equals(RadiusGuide.Anchor) && DiameterGuide.Edge.Equals(RadiusGuide.Edge)
         && DiameterGuide.TracePoint(.5).Equals(RadiusGuide.Anchor));
@@ -339,6 +341,28 @@ bool FArchitectSurveyCircleSnapTest::RunTest(const FString&)
     TestTrue(TEXT("Aiming into the next column moves the rim by a grid step"),
         FromNextColumn && !FromNextColumn->Edge.Equals(Draft.Guide.Edge, 50.)
         && FromNextColumn->Edge.GetSafeNormal().Equals(NextColumn.GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
+    TestTrue(TEXT("Only a new column changes the measured span"),
+        FromSameColumn && FromNextColumn && FromSameColumn->SizeGridUnits == Draft.Guide.SizeGridUnits
+        && FromNextColumn->SizeGridUnits == Draft.Guide.SizeGridUnits + 1);
+    const int32 RowCount = FArchitectCell::Resolution(Foot.RadiusMeters);
+    const FArchitectCell SeamStart{0, Foot.RadiusMeters, RowCount - 1, RowCount / 2};
+    const FArchitectCell SeamEnd{2, Foot.RadiusMeters, 0, RowCount / 2};
+    const auto AcrossSeam = FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, SeamStart, SeamEnd.Center(), 0.);
+    TestTrue(TEXT("The next column is one unit across a cube-face seam"), AcrossSeam && AcrossSeam->SizeGridUnits == 1
+        && SeamEnd.ColumnStepsTo(SeamStart) == 1
+        && AcrossSeam->Edge.GetSafeNormal().Equals(SeamEnd.Center().GetSafeNormal(), UE_DOUBLE_SMALL_NUMBER));
+    const auto FourColumnGuide = [](int32 Layer)
+    {
+        const int32 MidRow = FArchitectCell::Resolution(Layer) / 2;
+        const FArchitectCell Start{0, Layer, MidRow, MidRow};
+        const FArchitectCell End{0, Layer, MidRow + 4, MidRow};
+        return FArchitectSurveyGuide::FromAim(EArchitectSurveyShape::Circle, Start, End.Center(), 0.);
+    };
+    const auto BelowSplit = FourColumnGuide(1365);
+    const auto AboveSplit = FourColumnGuide(1366);
+    TestTrue(TEXT("Four grid units keep the same reading when the physical width changes at subdivision"),
+        BelowSplit && AboveSplit && BelowSplit->SizeGridUnits == 4 && AboveSplit->SizeGridUnits == 4
+        && AboveSplit->SizeCm() < BelowSplit->SizeCm() * .6);
     const FVector AnchorTop = Foot.Point(Foot.U + .5, Foot.V + .5, 100. * (Foot.RadiusMeters + 1.));
     TestTrue(TEXT("The centre snaps to the exact top of the foot cell"),
         FromNextColumn && FromNextColumn->Anchor.Equals(AnchorTop, UE_DOUBLE_SMALL_NUMBER));

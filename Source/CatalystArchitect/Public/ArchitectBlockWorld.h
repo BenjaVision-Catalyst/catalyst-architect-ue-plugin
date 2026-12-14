@@ -17,6 +17,8 @@ struct CATALYSTARCHITECT_API FArchitectCell
     static int32 Resolution(int32 RadiusMeters);
     FVector Point(double UEdge, double VEdge, double RadiusCm) const;
     FVector Center() const;
+    // Whole column steps on the same radial layer, with diagonal steps allowed.
+    int32 ColumnStepsTo(const FArchitectCell& Other) const;
 
     bool operator==(const FArchitectCell&) const = default;
     friend uint32 GetTypeHash(const FArchitectCell& Cell)

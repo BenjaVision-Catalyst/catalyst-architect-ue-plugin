@@ -318,11 +318,22 @@ void ArchitectSurveyDraw::Reticle(UCanvas& Canvas, FVector2D Centre, const FArch
         Line(Rim - AlongEdge * 4.5, Rim + AlongEdge * 4.5, 2.8f);
         Line(Direction * (ReticleRadius - 4.), Rim, 2.8f);
     }
-    if (Survey.IsAiming() && Survey.GetShape() == EArchitectSurveyShape::Circle)
+    if (Survey.GetShape() == EArchitectSurveyShape::Circle)
     {
-        constexpr double MeasureRadius = 10.5;
-        const double Y = Survey.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter ? -MeasureRadius : 0.;
-        Ring(FVector2D(0., Y), MeasureRadius, Accent);
+        constexpr double Radius = 8.5;
+        const FVector2D Indicator(87., -58.);
+        const double Start = Survey.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter ? -Radius : 0.;
+        Ring(Indicator, Radius, Accent);
+        Line(Indicator + FVector2D(Start, 0.), Indicator + FVector2D(Radius, 0.), 1.35f);
+        const auto& Preview = Survey.GetPreview();
+        if (Preview && GEngine && GEngine->GetSmallFont())
+        {
+            FCanvasTextItem Count(Centre + (Indicator + FVector2D(15., 0.)) * Scale,
+                FText::AsNumber(Preview->SizeGridUnits), GEngine->GetSmallFont(), Ink);
+            Count.bCentreY = true;
+            Count.EnableShadow(FLinearColor::Black);
+            Canvas.DrawItem(Count);
+        }
     }
     Ring(FVector2D::ZeroVector, 3.3, Ink);
 }
@@ -330,7 +341,7 @@ void ArchitectSurveyDraw::Reticle(UCanvas& Canvas, FVector2D Centre, const FArch
 void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey,
     FLinearColor Laser)
 {
-    if (!Survey.IsAiming() || !GEngine || !GEngine->GetSmallFont())
+    if (!Survey.IsAiming())
     {
         return;
     }
@@ -361,26 +372,4 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
     DrawEllipseArc(Canvas, CylinderIcon - CapOffset, Radii, 0., UE_DOUBLE_PI * 2., Cylinder, 1.f * Scale);
     DrawEllipseArc(Canvas, CylinderIcon + CapOffset, Radii, 0., UE_DOUBLE_PI, Cylinder, 1.f * Scale);
     DrawEllipseArc(Canvas, CylinderIcon, Radii, 0., UE_DOUBLE_PI * 2., Cylinder, 1.8f * Scale);
-
-    const auto WriteLabel = [&](double Offset, const FText& Text)
-    {
-        FCanvasTextItem Label(Reticle + FVector2D(0., Offset * Scale), Text, GEngine->GetSmallFont(), FLinearColor::White);
-        Label.bCentreX = true;
-        Label.EnableShadow(FLinearColor::Black);
-        Canvas.DrawItem(Label);
-    };
-    const auto& Preview = Survey.GetPreview();
-    if (bCircle)
-    {
-        if (Preview)
-        {
-            FNumberFormattingOptions Format;
-            Format.MaximumFractionalDigits = 2;
-            WriteLabel(RadialRadius + 7., FText::AsNumber(Preview->SizeCm() / FArchitectCircleGrid::CourseCm, &Format));
-        }
-    }
-    else
-    {
-        WriteLabel(RadialRadius + 7., NSLOCTEXT("ArchitectSurvey", "Plane", "Single Plane"));
-    }
 }

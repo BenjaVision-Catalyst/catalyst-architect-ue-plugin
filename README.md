@@ -28,7 +28,10 @@ Tap Square while equipped to set the preview or remove the guide at the
 cursor. Cross pins the guide under the reticle. Point at the same guide and
 press Cross again to release it. While aiming with Circle active, Triangle
 switches between sizing from centre to rim and sizing from rim to rim. The
-radial displays the measured span as a number in block widths. Holding Square
+upper-right reticle indicator counts whole column steps on the anchor's
+radial layer. A diagonal step counts as one. The far rim snaps to the
+column centreline, so the same count can span a different physical width
+on another layer. Holding Square
 for two seconds clears the guides loaded in the tool. Deployed markers keep
 their guides. The marker's sphere is the light source. The guides keep the
 geometry and positions set before firing.

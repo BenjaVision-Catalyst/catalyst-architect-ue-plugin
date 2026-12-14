@@ -335,6 +335,45 @@ FVector FArchitectCell::Center() const
     return RadiusMeters ? Point(U + .5, V + .5, (RadiusMeters + .5) * CourseCm) : FVector::ZeroVector;
 }
 
+int32 FArchitectCell::ColumnStepsTo(const FArchitectCell& Other) const
+{
+    check(RadiusMeters > 0 && RadiusMeters == Other.RadiusMeters);
+    if (Face == Other.Face)
+    {
+        return FMath::Max(FMath::Abs(U - Other.U), FMath::Abs(V - Other.V));
+    }
+
+    const int32 Count = Resolution(RadiusMeters);
+    // Cube coordinates in half-column units. A cell centre is one half-unit
+    // from a face edge when its column is adjacent to that edge.
+    const auto CubeCentre = [Count](const FArchitectCell& Cell)
+    {
+        const auto Axes = FaceAxes[Cell.Face];
+        FIntVector Centre;
+        Centre[FMath::Abs(Axes.X) - 1] = FMath::Sign(Axes.X) * Count;
+        Centre[FMath::Abs(Axes.Y) - 1] = FMath::Sign(Axes.Y) * (2 * Cell.U + 1 - Count);
+        Centre[FMath::Abs(Axes.Z) - 1] = FMath::Sign(Axes.Z) * (2 * Cell.V + 1 - Count);
+        return Centre;
+    };
+    const FIntVector A = CubeCentre(*this);
+    const FIntVector B = CubeCentre(Other);
+    const int32 AxisA = Face / 2;
+    const int32 AxisB = Other.Face / 2;
+    if (AxisA != AxisB)
+    {
+        // Unfold the two faces about their shared edge before counting steps.
+        const int32 EdgeAxis = 3 - AxisA - AxisB;
+        const int32 AcrossEdge = 2 * Count - FMath::Sign(B[AxisB]) * A[AxisB] - FMath::Sign(A[AxisA]) * B[AxisA];
+        const int32 AlongEdge = FMath::Abs(A[EdgeAxis] - B[EdgeAxis]);
+        return FMath::Max(AcrossEdge, AlongEdge) / 2;
+    }
+
+    // Opposite faces span a full intermediate face. Choose the shortest strip.
+    const int32 SideA = (AxisA + 1) % 3;
+    const int32 SideB = (AxisA + 2) % 3;
+    return 2 * Count - FMath::Max(FMath::Abs(A[SideA] + B[SideA]), FMath::Abs(A[SideB] + B[SideB])) / 2;
+}
+
 bool UArchitectBlockWorld::IsBlockDefinition(FName Definition)
 {
     return Definition == Sandstone || Definition == Granite;

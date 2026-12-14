@@ -24,6 +24,7 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     FVector Edge;
     FVector Normal;
     EArchitectSurveyMeasure Measure = EArchitectSurveyMeasure::Radius;
+    int32 SizeGridUnits = 0;
 
     static TOptional<FArchitectSurveyGuide> FromAim(EArchitectSurveyShape Shape,
         const FArchitectCell& FootCell, const FVector& BodyAim, double CircleTiltDegrees,
