@@ -1,5 +1,7 @@
 #include "ArchitectBlockWorld.h"
 
+#include "ArchitectBuildRegion.h"
+
 #include "DynamicMesh/DynamicMesh3.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -703,26 +705,65 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
 bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame,
     const FArchitectBlockTarget& Target, FName Definition, const FGuid& Request)
 {
-    if (GetWorld()->GetNetMode() != NM_Standalone || !IsBlockDefinition(Definition)
+    if (!Planet.HasAuthority() || GetWorld()->GetNetMode() == NM_Client || !IsBlockDefinition(Definition)
         || Pending.Contains(Request) || !Prepare(Planet, PlanetFrame, Target))
     {
         return false;
     }
+
+    const auto& Brick = *PreparedMesh;
+    AActor* Block = SpawnPiece(Planet, PlanetFrame, Brick, Definition);
+    if (!Block)
+    {
+        return false;
+    }
+    auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
+    State.Slots.Add(Target, Block);
+    TSharedPtr<FArchitectPiece> Piece;
+    if (GetWorld()->GetNetMode() != NM_Standalone)
+    {
+        Piece = MakeShared<FArchitectPiece>();
+        Piece->Id = Request;
+        Piece->Definition = Definition;
+        Piece->Address = FArchitectAddress::FromTarget(Target);
+        if (Brick.bFitted)
+        {
+            Piece->CutVertices.Reserve(Brick.Vertices.Num());
+            Piece->CutNormals.Reserve(Brick.Vertices.Num());
+            Piece->CutUV.Reserve(Brick.Vertices.Num());
+            for (int32 I = 0; I < Brick.Vertices.Num(); ++I)
+            {
+                Piece->CutVertices.Add(FVector3f(Brick.Vertices[I]));
+                Piece->CutNormals.Add(FVector3f(Brick.Normals[I]));
+                Piece->CutUV.Add(FVector2f(Brick.UV[I]));
+            }
+        }
+    }
+    Pending.Add(Request, {&Planet, Target, Block, Brick.Bounds, MoveTemp(Piece), PlanetFrame});
+    PreparedTarget.Reset();
+    PreparedMesh.Reset();
+    return true;
+}
+
+AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& PlanetFrame,
+    const FArchitectBrickMesh& Brick, FName Definition) const
+{
     auto* Material = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(MaterialPath(Definition))).LoadSynchronous();
     if (!Material)
     {
         UE_LOG(LogTemp, Error, TEXT("Architect material missing for %s"), *Definition.ToString());
-        return false;
+        return nullptr;
     }
-    const FVector Location = PlanetFrame.TransformPosition(PreparedMesh->Center);
+
+    const FVector Location = PlanetFrame.TransformPosition(Brick.Center);
     FActorSpawnParameters Params;
     Params.Owner = &Planet;
     Params.ObjectFlags = RF_Transient;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    AActor* Block = GetWorld()->SpawnActor<AActor>(Location, PlanetFrame.Rotator(), Params);
+    auto* Block = GetWorld()->SpawnActor<AActor>(Location, PlanetFrame.Rotator(), Params);
     if (!Block)
     {
-        return false;
+        return nullptr;
     }
     auto* Mesh = NewObject<UProceduralMeshComponent>(Block);
     Block->SetRootComponent(Mesh);
@@ -734,18 +775,68 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
     Mesh->SetVisibility(false);
     Mesh->SetCanEverAffectNavigation(false);
     Mesh->RegisterComponent();
-    PreparedMesh->Write(*Mesh);
-    if (PreparedMesh->bFitted)
+    Brick.Write(*Mesh);
+    Mesh->SetMaterial(0, Material);
+    if (Brick.bFitted)
     {
         Block->Tags.Add(TEXT("CatalystArchitectFittedBrick"));
     }
-    Mesh->SetMaterial(0, Material);
     Block->AttachToActor(&Planet, FAttachmentTransformRules::KeepWorldTransform);
-    Planets.FindOrAdd(FObjectKey(&Planet)).Slots.Add(Target, Block);
-    Pending.Add(Request, {&Planet, Target, Block, PreparedMesh->Bounds});
+    return Block;
+}
+
+void UArchitectBlockWorld::AdmitPiece(FPlanetBlocks& State, AActor& Block, const FArchitectBlockTarget& Target,
+    const FBox& Bounds)
+{
+    Block.Tags.Add(TEXT("CatalystArchitectBlock"));
+    if (Target.Circle)
+    {
+        Block.Tags.Add(TEXT("CatalystArchitectCircleBrick"));
+    }
+    else if (Target.CellGrid)
+    {
+        Block.Tags.Add(Target.CellGrid->bSphere ? TEXT("CatalystArchitectSphereBrick") : TEXT("CatalystArchitectPlaneBrick"));
+    }
+    else
+    {
+        Block.Tags.Add(TEXT("CatalystArchitectPlanetBrick"));
+    }
+    if (Target.GridId().IsValid())
+    {
+        State.GuideActors.Add(FObjectKey(&Block), Target);
+    }
+    auto* Mesh = CastChecked<UProceduralMeshComponent>(Block.GetRootComponent());
+    Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+    Mesh->SetVisibility(GetWorld()->GetNetMode() != NM_DedicatedServer);
+    State.Placed.Add({Mesh, nullptr});
+    State.BoundsByActor.Add(FObjectKey(&Block), Bounds);
+    VisitBuckets(Bounds, [&](const FIntVector& Key) { State.Nearby.FindOrAdd(Key).Add(&Block); });
     PreparedTarget.Reset();
     PreparedMesh.Reset();
-    return true;
+}
+
+void UArchitectBlockWorld::PublishPiece(FPlanetBlocks& State, AActor& Planet, const FReservation& Reservation)
+{
+    constexpr double RegionCm = 800.;
+    const FVector Centre = Reservation.Target.Center();
+    const FIntVector Key(FMath::FloorToInt(Centre.X / RegionCm), FMath::FloorToInt(Centre.Y / RegionCm),
+        FMath::FloorToInt(Centre.Z / RegionCm));
+    auto& Existing = State.Regions.FindOrAdd(Key);
+    if (!Existing.IsValid())
+    {
+        const FVector RegionCentre = Reservation.PlanetFrame.TransformPosition((FVector(Key) + FVector(.5)) * RegionCm);
+        const FTransform At(RegionCentre);
+        auto* Region = GetWorld()->SpawnActorDeferred<AArchitectBuildRegion>(AArchitectBuildRegion::StaticClass(), At,
+            nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+        if (!Region)
+        {
+            return;
+        }
+        Region->FinishSpawning(At);
+        Region->SetFrame(Planet, Reservation.PlanetFrame);
+        Existing = Region;
+    }
+    Existing->AddPiece(MoveTemp(*Reservation.Piece));
 }
 
 void UArchitectBlockWorld::Finish(const FGuid& Request, bool bConfirmed)
@@ -759,30 +850,14 @@ void UArchitectBlockWorld::Finish(const FGuid& Request, bool bConfirmed)
     PreparedMesh.Reset();
     AActor* Block = Reserved.Block.Get();
     auto* State = Planets.Find(Reserved.Planet);
-    if (bConfirmed && Block && State && Reserved.Planet.ResolveObjectPtr())
+    auto* Planet = Cast<AActor>(Reserved.Planet.ResolveObjectPtr());
+    if (bConfirmed && Block && State && Planet)
     {
-        Block->Tags.Add(TEXT("CatalystArchitectBlock"));
-        if (Reserved.Target.Circle)
+        AdmitPiece(*State, *Block, Reserved.Target, Reserved.Bounds);
+        if (Reserved.Piece)
         {
-            Block->Tags.Add(TEXT("CatalystArchitectCircleBrick"));
+            PublishPiece(*State, *Planet, Reserved);
         }
-        else if (Reserved.Target.CellGrid)
-        {
-            Block->Tags.Add(Reserved.Target.CellGrid->bSphere ? TEXT("CatalystArchitectSphereBrick") : TEXT("CatalystArchitectPlaneBrick"));
-        }
-        else
-        {
-            Block->Tags.Add(TEXT("CatalystArchitectPlanetBrick"));
-        }
-        if (Reserved.Target.GridId().IsValid())
-        {
-            State->GuideActors.Add(FObjectKey(Block), Reserved.Target);
-        }
-        auto* Mesh = CastChecked<UProceduralMeshComponent>(Block->GetRootComponent());
-        Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-        Mesh->SetVisibility(true);
-        State->Placed.Add({Mesh, nullptr});
-        VisitBuckets(Reserved.Bounds, [&](const FIntVector& Key) { State->Nearby.FindOrAdd(Key).Add(Block); });
         return;
     }
     if (State)
@@ -793,6 +868,91 @@ void UArchitectBlockWorld::Finish(const FGuid& Request, bool bConfirmed)
     {
         Block->Destroy();
     }
+}
+
+AActor* UArchitectBlockWorld::ReceivePiece(AActor& Planet, const FTransform& PlanetFrame, const FArchitectPiece& Piece)
+{
+    const FArchitectBlockTarget Target = Piece.Address.ToTarget();
+    auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
+    if (State.Slots.Contains(Target))
+    {
+        return nullptr;
+    }
+    FArchitectBrickMesh Brick;
+    Brick.Center = Target.Center();
+    if (!Piece.CutVertices.IsEmpty())
+    {
+        const int32 Count = Piece.CutVertices.Num();
+        if (Count % 3 != 0 || Piece.CutUV.Num() != Count || Piece.CutNormals.Num() != Count)
+        {
+            return nullptr;
+        }
+        Brick.bFitted = true;
+        for (int32 I = 0; I < Piece.CutVertices.Num(); I += 3)
+        {
+            const FVector A(Piece.CutVertices[I]), B(Piece.CutVertices[I + 1]), C(Piece.CutVertices[I + 2]);
+            const FVector Normal(Piece.CutNormals[I]);
+            const FVector2D UV0(Piece.CutUV[I]);
+            const FVector2D UV1(Piece.CutUV[I + 1]), UV2(Piece.CutUV[I + 2]);
+            const FVector Tangent = ((B - A) * (UV2.Y - UV0.Y) - (C - A) * (UV1.Y - UV0.Y))
+                * FMath::Sign(FVector2D::CrossProduct(UV1 - UV0, UV2 - UV0));
+            for (int32 Corner = I; Corner < I + 3; ++Corner)
+            {
+                const FVector Position(Piece.CutVertices[Corner]);
+                Brick.Bounds += Brick.Center + Position;
+                Brick.Vertices.Add(Position);
+                Brick.Normals.Add(Normal);
+                Brick.Indices.Add(Corner);
+                Brick.UV.Add(FVector2D(Piece.CutUV[Corner]));
+                Brick.Tangents.Emplace(Tangent.GetSafeNormal(), false);
+            }
+        }
+    }
+    else if (Target.Circle)
+    {
+        BuildWedge(Brick, *Target.Circle);
+    }
+    else
+    {
+        BuildCell(Brick, Target.Cell, Target.CellGrid ? &*Target.CellGrid : nullptr);
+    }
+    auto* Block = SpawnPiece(Planet, PlanetFrame, Brick, Piece.Definition);
+    if (Block)
+    {
+        State.Slots.Add(Target, Block);
+        AdmitPiece(State, *Block, Target, Brick.Bounds);
+    }
+    return Block;
+}
+
+void UArchitectBlockWorld::RetirePiece(AActor& Planet, const FArchitectBlockTarget& Target, AActor& Block)
+{
+    if (auto* State = Planets.Find(FObjectKey(&Planet)))
+    {
+        State->Slots.Remove(Target);
+        const FObjectKey Key(&Block);
+        State->GuideActors.Remove(Key);
+        FBox Bounds(ForceInit);
+        if (State->BoundsByActor.RemoveAndCopyValue(Key, Bounds))
+        {
+            VisitBuckets(Bounds, [&](const FIntVector& Bucket)
+            {
+                if (auto* Actors = State->Nearby.Find(Bucket))
+                {
+                    Actors->Remove(&Block);
+                    if (Actors->IsEmpty())
+                    {
+                        State->Nearby.Remove(Bucket);
+                    }
+                }
+            });
+        }
+        State->Placed.RemoveAll([&](const FPresentedBlock& Piece) { return Piece.Native.Get() == Block.GetRootComponent(); });
+        State->NumPresented = FMath::Min(State->NumPresented, State->Placed.Num());
+        PreparedTarget.Reset();
+        PreparedMesh.Reset();
+    }
+    Block.Destroy();
 }
 
 void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChanged,

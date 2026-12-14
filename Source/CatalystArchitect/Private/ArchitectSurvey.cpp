@@ -711,3 +711,31 @@ int32 FArchitectSurveySession::Deploy(const FArchitectSurveyShot& Shot, const FH
     }
     return Count;
 }
+
+void FArchitectSurveySession::SetMountedProjections(TArray<FArchitectSurveyProjection> InProjections)
+{
+    Projections = MoveTemp(InProjections);
+    if (SelectedGuideId.IsValid())
+    {
+        if (const auto* Selected = FindGuide(SelectedGuideId))
+        {
+            if (!bRotating)
+            {
+                Preview = Selected->Guide;
+            }
+        }
+        else
+        {
+            ClearSelection();
+        }
+    }
+}
+
+void FArchitectSurveySession::RemoveLoadedGuides(const TSet<FGuid>& GuideIds)
+{
+    if (GuideIds.Contains(SelectedGuideId))
+    {
+        ClearSelection();
+    }
+    Locked.RemoveAll([&](const FArchitectSurveySetGuide& Guide) { return GuideIds.Contains(Guide.Id); });
+}

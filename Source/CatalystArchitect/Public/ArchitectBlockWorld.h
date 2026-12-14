@@ -6,11 +6,18 @@
 #include "UObject/ObjectKey.h"
 #include "ArchitectBlockWorld.generated.h"
 
+USTRUCT()
 struct CATALYSTARCHITECT_API FArchitectCell
 {
+    GENERATED_BODY()
+
+    UPROPERTY()
     int32 Face = 0;
+    UPROPERTY()
     int32 RadiusMeters = 0;
+    UPROPERTY()
     int32 U = 0;
+    UPROPERTY()
     int32 V = 0;
 
     static FArchitectCell At(const FVector& BodyPointCm);
@@ -28,11 +35,18 @@ struct CATALYSTARCHITECT_API FArchitectCell
     }
 };
 
+USTRUCT()
 struct CATALYSTARCHITECT_API FArchitectSurveyCellGrid
 {
+    GENERATED_BODY()
+
+    UPROPERTY()
     FGuid Id;
+    UPROPERTY()
     FTransform BodyFromGrid;
-    FIntPoint TiltDegrees;
+    UPROPERTY()
+    FIntPoint TiltDegrees = FIntPoint::ZeroValue;
+    UPROPERTY()
     bool bSphere = false;
 
     FVector Point(const FVector& Source) const { return BodyFromGrid.TransformPositionNoScale(Source); }
@@ -41,7 +55,7 @@ struct CATALYSTARCHITECT_API FArchitectSurveyCellGrid
     TOptional<FArchitectCell> AcrossFace(const FArchitectCell& From, const FVector& Hit, const FVector& Normal) const;
 };
 
-struct FArchitectBlockTarget
+struct CATALYSTARCHITECT_API FArchitectBlockTarget
 {
     FArchitectCell Cell;
     TOptional<FArchitectCircleTarget> Circle;
@@ -64,6 +78,7 @@ struct FArchitectBlockTarget
     bool operator==(const FArchitectBlockTarget& Other) const
     {
         return SharesGrid(Other)
+            && Circle.IsSet() == Other.Circle.IsSet()
             && (Circle ? Circle->Slot == Other.Circle->Slot : Cell == Other.Cell);
     }
     friend uint32 GetTypeHash(const FArchitectBlockTarget& Target)
@@ -74,10 +89,12 @@ struct FArchitectBlockTarget
 };
 
 class UProceduralMeshComponent;
+class AArchitectBuildRegion;
+struct FArchitectPiece;
 struct FArchitectBrickMesh;
 using FArchitectBrickEdge = TPair<FVector, FVector>;
 
-/** World-local blocks for the standalone playtest. Addresses are in the planet's body frame. */
+/** Native collision and presentation for accepted body-fixed construction. */
 UCLASS()
 class CATALYSTARCHITECT_API UArchitectBlockWorld final : public UWorldSubsystem
 {
@@ -97,6 +114,8 @@ public:
     bool Reserve(AActor& Planet, const FTransform& PlanetFrame, const FArchitectBlockTarget& Target,
         FName Definition, const FGuid& Request);
     void Finish(const FGuid& Request, bool bConfirmed);
+    AActor* ReceivePiece(AActor& Planet, const FTransform& PlanetFrame, const FArchitectPiece& Piece);
+    void RetirePiece(AActor& Planet, const FArchitectBlockTarget& Target, AActor& Block);
 
     /** Project render vertices in the active terrain chart. Collision stays in native space. */
     void PresentBlocks(const AActor& Planet, bool bChartChanged,
@@ -110,6 +129,8 @@ private:
         FArchitectBlockTarget Target;
         TWeakObjectPtr<AActor> Block;
         FBox Bounds;
+        TSharedPtr<FArchitectPiece> Piece;
+        FTransform PlanetFrame;
     };
     struct FPresentedBlock
     {
@@ -122,8 +143,15 @@ private:
         int32 NumPresented = 0;
         TMap<FArchitectBlockTarget, TWeakObjectPtr<AActor>> Slots;
         TMap<FObjectKey, FArchitectBlockTarget> GuideActors;
+        TMap<FObjectKey, FBox> BoundsByActor;
         TMap<FIntVector, TArray<TWeakObjectPtr<AActor>>> Nearby;
+        TMap<FIntVector, TWeakObjectPtr<AArchitectBuildRegion>> Regions;
     };
+
+    AActor* SpawnPiece(AActor& Planet, const FTransform& PlanetFrame, const FArchitectBrickMesh& Brick,
+        FName Definition) const;
+    void AdmitPiece(FPlanetBlocks& State, AActor& Block, const FArchitectBlockTarget& Target, const FBox& Bounds);
+    void PublishPiece(FPlanetBlocks& State, AActor& Planet, const FReservation& Reservation);
 
     TMap<FObjectKey, FPlanetBlocks> Planets;
     TMap<FGuid, FReservation> Pending;

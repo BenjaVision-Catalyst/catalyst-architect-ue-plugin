@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "ArchitectBlockWorld.h"
+#include "ArchitectBuildRegion.h"
 
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -268,6 +269,33 @@ bool FArchitectCircleBricksTest::RunTest(const FString&)
         {
             TestTrue(TEXT("The seam has a shared surface patch to within 0.1 mm"), ContactArea(*Fitted, *Existing) > 1.);
             TestEqual(TEXT("The existing block keeps its exact volume"), Volume(*Existing), Before);
+            if (B.CellGrid && B.CellGrid->bSphere)
+            {
+                FArchitectPiece Piece;
+                Piece.Address = FArchitectAddress::FromTarget(B);
+                Piece.Definition = Granite;
+                Piece.Id = SecondRequest;
+                TestTrue(TEXT("Shared sphere address preserves its grid and shell"), Piece.Address.Matches(B));
+                const auto& Section = *CastChecked<UProceduralMeshComponent>(Fitted->GetRootComponent())->GetProcMeshSection(0);
+                for (const uint32 Index : Section.ProcIndexBuffer)
+                {
+                    const auto& Vertex = Section.ProcVertexBuffer[Index];
+                    Piece.CutVertices.Add(FVector3f(Vertex.Position));
+                    Piece.CutNormals.Add(FVector3f(Vertex.Normal));
+                    Piece.CutUV.Add(FVector2f(Vertex.UV0));
+                }
+                auto* OtherPlanet = World->SpawnActor<AActor>();
+                auto* Replica = Blocks->ReceivePiece(*OtherPlanet, Frame, Piece);
+                if (TestNotNull(TEXT("An accepted cut creates collision without the neighbour already loaded"), Replica))
+                {
+                    TestTrue(TEXT("The replica touches the same wall patch"), ContactArea(*Replica, *Existing) > 1.);
+                    TestFalse(TEXT("A duplicate replicated piece cannot replace its slot"),
+                        Blocks->ReceivePiece(*OtherPlanet, Frame, Piece) != nullptr);
+                    Blocks->RetirePiece(*OtherPlanet, B, *Replica);
+                    TestNotNull(TEXT("The same piece returns after its region becomes relevant again"),
+                        Blocks->ReceivePiece(*OtherPlanet, Frame, Piece));
+                }
+            }
         }
     };
     const FQuat Tilt(Ray, FMath::DegreesToRadians(15.));

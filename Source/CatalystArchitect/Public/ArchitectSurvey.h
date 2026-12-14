@@ -1,9 +1,11 @@
 #pragma once
 
 #include "ArchitectBlockWorld.h"
+#include "ArchitectSurvey.generated.h"
 
 struct FHitResult;
 
+UENUM()
 enum class EArchitectSurveyShape : uint8
 {
     SinglePlane,
@@ -11,6 +13,7 @@ enum class EArchitectSurveyShape : uint8
     Sphere
 };
 
+UENUM()
 enum class EArchitectSurveyMeasure : uint8
 {
     Radius,
@@ -18,16 +21,27 @@ enum class EArchitectSurveyMeasure : uint8
 };
 
 /** Body-fixed guide geometry. Anchor is the circle centre and Edge its first rim point. */
+USTRUCT()
 struct CATALYSTARCHITECT_API FArchitectSurveyGuide
 {
-    EArchitectSurveyShape Shape;
-    FVector Anchor;
-    FVector Edge;
-    FVector Normal;
+    GENERATED_BODY()
+
+    UPROPERTY()
+    EArchitectSurveyShape Shape = EArchitectSurveyShape::SinglePlane;
+    UPROPERTY()
+    FVector Anchor = FVector::ZeroVector;
+    UPROPERTY()
+    FVector Edge = FVector::ZeroVector;
+    UPROPERTY()
+    FVector Normal = FVector::UpVector;
     // The full circle diameter or the length of a line guide.
+    UPROPERTY()
     int32 GridUnits = 0;
+    UPROPERTY()
     EArchitectSurveyMeasure Measure = EArchitectSurveyMeasure::Radius;
+    UPROPERTY()
     FIntPoint TiltDegrees = FIntPoint::ZeroValue; // X is east/west, Y is north/south.
+    UPROPERTY()
     FQuat Tilt = FQuat::Identity;
 
     static TOptional<FArchitectSurveyGuide> FromAim(EArchitectSurveyShape Shape,
@@ -47,18 +61,31 @@ struct CATALYSTARCHITECT_API FArchitectSurveyGuide
     bool Overlaps(const FArchitectSurveyGuide& Other) const;
 };
 
+USTRUCT()
 struct CATALYSTARCHITECT_API FArchitectSurveySetGuide
 {
+    GENERATED_BODY()
+
+    UPROPERTY()
     FArchitectSurveyGuide Guide;
-    double SetAtSeconds;
+    UPROPERTY()
+    double SetAtSeconds = 0.;
+    UPROPERTY()
     FGuid Id;
 };
 
+USTRUCT()
 struct CATALYSTARCHITECT_API FArchitectSurveyProjection
 {
+    GENERATED_BODY()
+
+    UPROPERTY()
     FGuid Id;
-    FVector MountPoint;
-    FVector MountNormal;
+    UPROPERTY()
+    FVector MountPoint = FVector::ZeroVector;
+    UPROPERTY()
+    FVector MountNormal = FVector::UpVector;
+    UPROPERTY()
     TArray<FArchitectSurveySetGuide> Guides;
 };
 
@@ -109,6 +136,8 @@ public:
     void CancelSquare(bool bDown);
     TOptional<FArchitectSurveyShot> BeginShot() const;
     int32 Deploy(const FArchitectSurveyShot& Shot, const FHitResult& Mount, const FTransform& PlanetFrame);
+    void SetMountedProjections(TArray<FArchitectSurveyProjection> InProjections);
+    void RemoveLoadedGuides(const TSet<FGuid>& GuideIds);
     TOptional<double> GetClearHoldProgress(double Now) const;
     TOptional<FArchitectSurveyCircleSnap> SnapToMountedCircle(const FVector& BodySurfacePoint,
         const FArchitectBlockTarget* ExcludedGrid = nullptr, bool bIncludeLevel = true) const;

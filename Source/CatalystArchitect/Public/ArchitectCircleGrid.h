@@ -1,11 +1,18 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "ArchitectCircleGrid.generated.h"
 
+USTRUCT()
 struct FArchitectCircleSlot
 {
+    GENERATED_BODY()
+
+    UPROPERTY()
     int32 Ring = 0;
+    UPROPERTY()
     int32 Sector = 0;
+    UPROPERTY()
     int32 Layer = 0;
 
     bool operator==(const FArchitectCircleSlot&) const = default;
@@ -16,14 +23,24 @@ struct FArchitectCircleSlot
 };
 
 /** Body-fixed grid with one metre courses measured along the guide axis. */
+USTRUCT()
 struct CATALYSTARCHITECT_API FArchitectCircleGrid
 {
+    GENERATED_BODY()
+
+    UPROPERTY()
     FGuid Id;
-    FVector Origin;
-    FVector Axis;
-    FVector FirstRay;
+    UPROPERTY()
+    FVector Origin = FVector::ZeroVector;
+    UPROPERTY()
+    FVector Axis = FVector::UpVector;
+    UPROPERTY()
+    FVector FirstRay = FVector::ForwardVector;
+    UPROPERTY()
     double GuideRadius = 0.;
+    UPROPERTY()
     FIntPoint TiltDegrees = FIntPoint::ZeroValue;
+    UPROPERTY()
     bool bPlanetFollowing = false;
 
     static constexpr double CourseCm = 100.;
@@ -45,8 +62,13 @@ private:
     double AxialAt(const FVector& Point) const;
 };
 
+USTRUCT()
 struct FArchitectCircleTarget
 {
+    GENERATED_BODY()
+
+    UPROPERTY()
     FArchitectCircleGrid Grid;
+    UPROPERTY()
     FArchitectCircleSlot Slot;
 };
