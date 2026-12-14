@@ -35,6 +35,8 @@ CATALYSTARCHITECT_API AActor* UpdateHaze(UWorld& World, AActor* Actor, FHaze& Ha
 
 CATALYSTARCHITECT_API void Reticle(UCanvas& Canvas, FVector2D Centre, const FArchitectSurveySession& Survey,
     FLinearColor Ink, FLinearColor Accent);
+// Offset from the reticle centre as a fraction of the viewport size.
+CATALYSTARCHITECT_API FVector2D MeasurementLabelOffset(const UCanvas& Canvas);
 CATALYSTARCHITECT_API void Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey,
     FLinearColor Laser);
 }

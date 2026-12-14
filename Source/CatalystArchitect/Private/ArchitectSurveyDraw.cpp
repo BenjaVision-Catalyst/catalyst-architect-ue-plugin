@@ -318,24 +318,19 @@ void ArchitectSurveyDraw::Reticle(UCanvas& Canvas, FVector2D Centre, const FArch
         Line(Rim - AlongEdge * 4.5, Rim + AlongEdge * 4.5, 2.8f);
         Line(Direction * (ReticleRadius - 4.), Rim, 2.8f);
     }
-    if (Survey.GetShape() == EArchitectSurveyShape::Circle)
+    if (Survey.IsAiming() && Survey.GetShape() == EArchitectSurveyShape::Circle)
     {
-        constexpr double Radius = 8.5;
-        const FVector2D Indicator(87., -58.);
-        const double Start = Survey.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter ? -Radius : 0.;
-        Ring(Indicator, Radius, Accent);
-        Line(Indicator + FVector2D(Start, 0.), Indicator + FVector2D(Radius, 0.), 1.35f);
-        const auto& Preview = Survey.GetPreview();
-        if (Preview && GEngine && GEngine->GetSmallFont())
-        {
-            FCanvasTextItem Count(Centre + (Indicator + FVector2D(15., 0.)) * Scale,
-                FText::AsNumber(Preview->SizeGridUnits), GEngine->GetSmallFont(), Ink);
-            Count.bCentreY = true;
-            Count.EnableShadow(FLinearColor::Black);
-            Canvas.DrawItem(Count);
-        }
+        constexpr double MeasureRadius = 10.5;
+        const double Y = Survey.GetCircleMeasure() == EArchitectSurveyMeasure::Diameter ? -MeasureRadius : 0.;
+        Ring(FVector2D(0., Y), MeasureRadius, Accent);
     }
     Ring(FVector2D::ZeroVector, 3.3, Ink);
+}
+
+FVector2D ArchitectSurveyDraw::MeasurementLabelOffset(const UCanvas& Canvas)
+{
+    return FVector2D(16., -12.) * SurveyScale(Canvas)
+        / FVector2D(FMath::Max(Canvas.ClipX, 1.f), FMath::Max(Canvas.ClipY, 1.f));
 }
 
 void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey,
