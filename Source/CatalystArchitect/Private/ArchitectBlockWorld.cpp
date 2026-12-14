@@ -548,14 +548,11 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
         WriteCut(*Brick, *Solid);
         Brick->bFitted = true;
     }
-    if (Target.Circle || OriginalVolume - Volume > .01)
+    if (!Solid)
     {
-        if (!Solid)
-        {
-            Solid.Emplace(WeldBrick());
-        }
-        CaptureEdges(*Brick, *Solid);
+        Solid.Emplace(WeldBrick());
     }
+    CaptureEdges(*Brick, *Solid);
     PreparedMesh = MoveTemp(Brick);
     return true;
 }

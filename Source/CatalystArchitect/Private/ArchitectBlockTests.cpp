@@ -32,6 +32,9 @@ bool FArchitectBlocksTest::RunTest(const FString&)
         Lower.Point(Lower.U, Lower.V, 136600.).Equals(Upper.Point(Upper.U, Upper.V, 136600.)));
     TestEqual(TEXT("Stacking advances one radial course"), Upper.RadiusMeters - Lower.RadiusMeters, 1);
 
+    TestTrue(TEXT("A clear planet-grid slot has an outline before reserving a block"),
+        Blocks->Prepare(*Planet, FTransform::Identity, {Lower, {}}) && !Blocks->PreviewEdges().IsEmpty());
+
     const FGuid Refused = FGuid::NewGuid();
     const FGuid Sandstone = FGuid::NewGuid();
     const FGuid Granite = FGuid::NewGuid();
@@ -48,6 +51,8 @@ bool FArchitectBlocksTest::RunTest(const FString&)
         Blocks->Reserve(*Planet, FTransform::Identity, Lower, TEXT("SandstoneBlock"), Sandstone));
     Blocks->Finish(Sandstone, true);
     TestTrue(TEXT("A confirmed debit occupies the cell"), Blocks->IsOccupied(*Planet, Lower));
+    TestTrue(TEXT("An occupied slot clears the outline"),
+        !Blocks->Prepare(*Planet, FTransform::Identity, {Lower, {}}) && Blocks->PreviewEdges().IsEmpty());
 
     FHitResult Hit;
     const FVector Origin = Lower.Center().GetSafeNormal() * 136610.;
