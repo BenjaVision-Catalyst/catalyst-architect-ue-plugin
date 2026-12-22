@@ -712,7 +712,7 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
     }
 
     const auto& Brick = *PreparedMesh;
-    AActor* Block = SpawnPiece(Planet, PlanetFrame, Brick, Definition);
+    AActor* Block = SpawnPiece(Planet, PlanetFrame, Brick, Definition, Request);
     if (!Block)
     {
         return false;
@@ -746,7 +746,7 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
 }
 
 AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& PlanetFrame,
-    const FArchitectBrickMesh& Brick, FName Definition) const
+    const FArchitectBrickMesh& Brick, FName Definition, const FGuid& PieceId) const
 {
     auto* Material = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(MaterialPath(Definition))).LoadSynchronous();
     if (!Material)
@@ -758,6 +758,16 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     const FVector Location = PlanetFrame.TransformPosition(Brick.Center);
     FActorSpawnParameters Params;
     Params.Owner = &Planet;
+    // Region replication reconstructs each piece locally. Movement corrections still
+    // need the exact same address for the pawn's movable floor on both peers.
+    const bool bNetworked = GetWorld()->GetNetMode() != NM_Standalone;
+    if (bNetworked)
+    {
+        if (!PieceId.IsValid()) return nullptr;
+        Params.Name = FName(*(TEXT("ArchitectPiece_") + PieceId.ToString(EGuidFormats::Digits)));
+        Params.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Required_ErrorAndReturnNull;
+        Params.bDeferConstruction = true;
+    }
     Params.ObjectFlags = RF_Transient;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto* Block = GetWorld()->SpawnActor<AActor>(Location, PlanetFrame.Rotator(), Params);
@@ -765,7 +775,13 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     {
         return nullptr;
     }
-    auto* Mesh = NewObject<UProceduralMeshComponent>(Block);
+    if (bNetworked)
+    {
+        Block->SetNetAddressable();
+        Block->FinishSpawning(FTransform(PlanetFrame.GetRotation(), Location));
+    }
+    auto* Mesh = NewObject<UProceduralMeshComponent>(Block, TEXT("ArchitectCollision"));
+    if (bNetworked) Mesh->SetNetAddressable();
     Block->SetRootComponent(Mesh);
     Mesh->SetWorldLocationAndRotation(Location, PlanetFrame.GetRotation());
     Mesh->bAllowCullDistanceVolume = false;
@@ -916,7 +932,7 @@ AActor* UArchitectBlockWorld::ReceivePiece(AActor& Planet, const FTransform& Pla
     {
         BuildCell(Brick, Target.Cell, Target.CellGrid ? &*Target.CellGrid : nullptr);
     }
-    auto* Block = SpawnPiece(Planet, PlanetFrame, Brick, Piece.Definition);
+    auto* Block = SpawnPiece(Planet, PlanetFrame, Brick, Piece.Definition, Piece.Id);
     if (Block)
     {
         State.Slots.Add(Target, Block);

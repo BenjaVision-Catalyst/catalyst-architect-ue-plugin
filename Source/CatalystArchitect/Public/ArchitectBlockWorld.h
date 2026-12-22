@@ -149,7 +149,7 @@ private:
     };
 
     AActor* SpawnPiece(AActor& Planet, const FTransform& PlanetFrame, const FArchitectBrickMesh& Brick,
-        FName Definition) const;
+        FName Definition, const FGuid& PieceId) const;
     void AdmitPiece(FPlanetBlocks& State, AActor& Block, const FArchitectBlockTarget& Target, const FBox& Bounds);
     void PublishPiece(FPlanetBlocks& State, AActor& Planet, const FReservation& Reservation);
 
