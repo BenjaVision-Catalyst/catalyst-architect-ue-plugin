@@ -102,6 +102,10 @@ class CATALYSTARCHITECT_API UArchitectBlockWorld final : public UWorldSubsystem
 
 public:
     static bool IsBlockDefinition(FName Definition);
+    /** Game-defined inventory stock. An optional centred 1 m mesh renders rectangular cells. */
+    static void RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath UnitMesh = {});
+    static UMaterialInterface* SurfaceMaterial(FName Definition);
+    static UStaticMesh* UnitMesh(FName Definition);
     bool IsPlacedBlock(const AActor* Actor, const AActor& Planet) const;
     bool IsOccupied(const AActor& Planet, const FArchitectCell& Cell) const;
     bool HasCourseNeighbor(const AActor& Planet, const FArchitectCircleTarget& Target) const;
@@ -136,6 +140,8 @@ private:
     {
         TWeakObjectPtr<UProceduralMeshComponent> Native;
         TWeakObjectPtr<UProceduralMeshComponent> Visual;
+        TWeakObjectPtr<UStaticMeshComponent> Unit;
+        FTransform NativeUnit = FTransform::Identity;
     };
     struct FPlanetBlocks
     {

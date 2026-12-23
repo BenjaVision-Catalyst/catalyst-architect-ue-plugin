@@ -4,6 +4,8 @@
 
 #include "DynamicMesh/DynamicMesh3.h"
 #include "Engine/World.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "GameFramework/Actor.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshQueries.h"
@@ -64,6 +66,13 @@ double ReadAxis(const FVector& Point, int32 Axis)
 {
     return Point[FMath::Abs(Axis) - 1] * FMath::Sign(Axis);
 }
+
+struct FBlockSurface
+{
+    FSoftObjectPath Material;
+    FSoftObjectPath Unit;
+};
+TMap<FName,FBlockSurface> Surfaces;
 
 const TCHAR* MaterialPath(FName Definition)
 {
@@ -466,7 +475,44 @@ TOptional<FArchitectCell> FArchitectSurveyCellGrid::AcrossFace(const FArchitectC
 
 bool UArchitectBlockWorld::IsBlockDefinition(FName Definition)
 {
-    return Definition == Sandstone || Definition == Granite;
+    return Surfaces.Contains(Definition) || Definition == Sandstone || Definition == Granite;
+}
+
+void UArchitectBlockWorld::RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath Mesh)
+{
+    check(IsInGameThread() && !Definition.IsNone() && Material.IsValid());
+    Surfaces.Add(Definition, FBlockSurface{MoveTemp(Material), MoveTemp(Mesh)});
+}
+
+UMaterialInterface* UArchitectBlockWorld::SurfaceMaterial(FName Definition)
+{
+    if (!IsBlockDefinition(Definition)) return nullptr;
+    const auto* Entry = Surfaces.Find(Definition);
+    return TSoftObjectPtr<UMaterialInterface>(Entry ? Entry->Material : FSoftObjectPath(MaterialPath(Definition))).LoadSynchronous();
+}
+
+UStaticMesh* UArchitectBlockWorld::UnitMesh(FName Definition)
+{
+    const auto* Entry = Surfaces.Find(Definition);
+    return Entry && Entry->Unit.IsValid() ? TSoftObjectPtr<UStaticMesh>(Entry->Unit).LoadSynchronous() : nullptr;
+}
+
+// Fit the presentation only. Keep the procedural section for collision, cuts and replication.
+static bool FitUnit(TConstArrayView<FVector> Points, FTransform& Result)
+{
+    if (Points.Num() != 36) return false;
+    const FVector X = (Points[2] - Points[1]).GetSafeNormal();
+    const FVector Z = FVector::CrossProduct(Points[2]-Points[0], Points[1]-Points[0]).GetSafeNormal();
+    if (X.IsNearlyZero() || Z.IsNearlyZero()) return false;
+    const FQuat Frame = FRotationMatrix::MakeFromXZ(X,Z).ToQuat();
+    FBox Box(ForceInit);
+    for (const auto& P : Points) Box += Frame.UnrotateVector(P);
+    const FVector Half = Box.GetExtent();
+    if (Half.GetMin() < 1.) return false;
+    for (const auto& P : Points)
+        if (!(Frame.UnrotateVector(P)-Box.GetCenter()).GetAbs().Equals(Half, .5)) return false;
+    Result = FTransform(Frame, Frame.RotateVector(Box.GetCenter()), Half / 50.);
+    return true;
 }
 
 bool UArchitectBlockWorld::IsPlacedBlock(const AActor* Actor, const AActor& Planet) const
@@ -748,7 +794,7 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
 AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& PlanetFrame,
     const FArchitectBrickMesh& Brick, FName Definition, const FGuid& PieceId) const
 {
-    auto* Material = TSoftObjectPtr<UMaterialInterface>(FSoftObjectPath(MaterialPath(Definition))).LoadSynchronous();
+    auto* Material = SurfaceMaterial(Definition);
     if (!Material)
     {
         UE_LOG(LogTemp, Error, TEXT("Architect material missing for %s"), *Definition.ToString());
@@ -793,6 +839,22 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     Mesh->RegisterComponent();
     Brick.Write(*Mesh);
     Mesh->SetMaterial(0, Material);
+    if (!Brick.bFitted && GetWorld()->GetNetMode() != NM_DedicatedServer)
+    {
+        FTransform UnitTransform;
+        if (auto* Asset = UnitMesh(Definition); Asset && FitUnit(Brick.Vertices, UnitTransform))
+        {
+            auto* Unit = NewObject<UStaticMeshComponent>(Block, TEXT("ArchitectUnitSurface"));
+            Unit->SetupAttachment(Mesh);
+            Unit->SetRelativeTransform(UnitTransform);
+            Unit->SetCollisionProfileName(TEXT("NoCollision"));
+            Unit->SetCanEverAffectNavigation(false);
+            Unit->SetStaticMesh(Asset);
+            Unit->SetMaterial(0, Material);
+            Unit->SetVisibility(false);
+            Unit->RegisterComponent();
+        }
+    }
     if (Brick.bFitted)
     {
         Block->Tags.Add(TEXT("CatalystArchitectFittedBrick"));
@@ -823,8 +885,10 @@ void UArchitectBlockWorld::AdmitPiece(FPlanetBlocks& State, AActor& Block, const
     }
     auto* Mesh = CastChecked<UProceduralMeshComponent>(Block.GetRootComponent());
     Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-    Mesh->SetVisibility(GetWorld()->GetNetMode() != NM_DedicatedServer);
-    State.Placed.Add({Mesh, nullptr});
+    auto* Unit = Block.FindComponentByClass<UStaticMeshComponent>();
+    Mesh->SetVisibility(!Unit && GetWorld()->GetNetMode() != NM_DedicatedServer);
+    if (Unit) Unit->SetVisibility(true);
+    State.Placed.Add({Mesh, nullptr, Unit, Unit ? Unit->GetRelativeTransform() : FTransform::Identity});
     State.BoundsByActor.Add(FObjectKey(&Block), Bounds);
     VisitBuckets(Bounds, [&](const FIntVector& Key) { State.Nearby.FindOrAdd(Key).Add(&Block); });
     PreparedTarget.Reset();
@@ -1007,6 +1071,24 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
         }
 
         auto* Visual = Block.Visual.Get();
+        if (auto* Unit = Block.Unit.Get())
+        {
+            FTransform Projected;
+            if (!bInChart || FitUnit(Positions, Projected))
+            {
+                if (bInChart)
+                {
+                    Projected.AddToTranslation(Pivot);
+                    Unit->SetWorldTransform(Projected);
+                }
+                else Unit->SetRelativeTransform(Block.NativeUnit);
+                if (Visual) Visual->SetVisibility(false);
+                Unit->SetVisibility(true);
+                Native->SetVisibility(false);
+                continue;
+            }
+            Unit->SetVisibility(false);
+        }
         if (!bInChart)
         {
             if (Visual)
@@ -1080,7 +1162,12 @@ void UArchitectBlockWorld::RestoreNativeBlocks(const AActor& Planet)
         }
         if (auto* Native = Block.Native.Get())
         {
-            Native->SetVisibility(true);
+            if (auto* Unit = Block.Unit.Get())
+            {
+                Unit->SetRelativeTransform(Block.NativeUnit);
+                Unit->SetVisibility(true);
+            }
+            Native->SetVisibility(!Block.Unit.IsValid());
         }
     }
     State->NumPresented = 0;
