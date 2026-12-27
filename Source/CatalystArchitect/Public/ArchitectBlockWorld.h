@@ -141,6 +141,8 @@ public:
     FGuid IdentityOf(const AActor& Planet, const AActor* Block) const;
     FGuid PieceAt(const AActor& Planet, const FArchitectCell& Cell) const;
     bool UpdateResidency(AActor& Planet, const FTransform& PlanetFrame, TConstArrayView<FVector> BodyObservers);
+    /** After authoritative checkout, opt into per-planet asynchronous render pages. */
+    void EnableRegionStreaming(AActor& Planet);
     FString RegionalStats(const AActor& Planet) const;
     /** Read-only diagnostics for editor verification, including cells without actors. */
     UFUNCTION(BlueprintCallable, Category="Architect")

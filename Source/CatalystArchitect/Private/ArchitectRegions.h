@@ -2,6 +2,7 @@
 
 #include "ArchitectBlockWorld.h"
 #include "ProceduralMeshComponent.h"
+#include "Hash/Blake3.h"
 
 // Owned by the planet entry in UArchitectBlockWorld. Geometry is a disposable
 // cache. The identity and occupancy maps survive every distance transition.
@@ -22,6 +23,7 @@ struct FArchitectRegions
         FVector Center;
         TOptional<FVector> SphereOrigin;
         TArray<int32> MiddleIndices, DistantIndices;
+        TSharedPtr<const FProcMeshSection> Snapshot;
     };
     struct FSection
     {
@@ -32,8 +34,6 @@ struct FArchitectRegions
         int32 QuadVertices = 0;
         // Only the triangle tail (attached or fitted geometry) needs source normals.
         TArray<FVector> SourceNormals;
-        TArray<FVector> Points, Normals;
-        TArray<FProcMeshTangent> Tangents;
     };
     struct FRegion
     {
@@ -44,6 +44,7 @@ struct FArchitectRegions
         EDetail Detail = EDetail::Distant;
         bool bDirty = true;
         bool bResidencyDirty = true;
+        double DistanceSq = TNumericLimits<double>::Max();
     };
     struct FBatch
     {
@@ -67,12 +68,15 @@ struct FArchitectRegions
             bool bRebuild, bool bAllowReuse, bool bRadial = false);
         TWeakObjectPtr<UProceduralMeshComponent> Mesh;
         int32 Exposed = 0, Quads = 0;
+        int32 Corners() const;
+        int64 Bytes() const;
     };
 
     TMap<FArchitectCell, FRecord> Cells;
     TMap<FGuid, FArchitectCell> Addresses;
     TMap<FIntVector, FRegion> Regions;
     TMap<FIntVector, FBatch> Batches;
+    TSharedPtr<struct FArchitectPageStream> Stream;
     FTransform RelativeFrame = FTransform::Identity;
     bool bChart = false;
     bool bChanged = false;
@@ -83,6 +87,8 @@ struct FArchitectRegions
     void AddShape(const FArchitectBlockTarget& Target, FName Material, AActor& Actor, const FBox& Bounds);
     void RemoveShape(const FArchitectBlockTarget& Target, AActor& Actor);
     void Build(FBatch& Batch);
+    // Copy only a page and the occupancy of its immediate face neighbours.
+    bool Snapshot(const TArray<FIntVector>& Children, EDetail Detail, FArchitectRegions& Out) const;
     void Present(const AActor& Planet, bool bChartChanged, TFunctionRef<bool(const FVector&, FVector&)> Project,
         bool bParallelProjection = false, const FArchitectPresentation* Presentation = nullptr);
     void PresentNative(const AActor& Planet);

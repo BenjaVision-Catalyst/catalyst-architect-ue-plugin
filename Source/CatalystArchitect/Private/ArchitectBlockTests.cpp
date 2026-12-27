@@ -2,6 +2,7 @@
 #include "ArchitectBlockWorld.h"
 #include "ArchitectBuildRegion.h"
 #include "ArchitectRegions.h"
+#include "ArchitectPageStream.h"
 
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
@@ -822,6 +823,91 @@ bool FArchitectResidencyTest::RunTest(const FString&)
     TestEqual(TEXT("Cull one roof tile and one bottom"), CountFaces(), 13);
     Split.Remove(Fine);
     TestEqual(TEXT("Removal restores all roof tiles"), CountFaces(), 9);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectStreamTest, "Catalyst.Architect.Blocks.StreamedPages",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectStreamTest::RunTest(const FString&)
+{
+    using FBatch = FArchitectRegions::FBatch;
+    using FStream = FArchitectPageStream;
+    const FName Type(TEXT("SandstoneBlock"));
+    const auto Parent = [](FIntVector K)
+    {
+        return FIntVector(FMath::FloorToInt(K.X/4.),FMath::FloorToInt(K.Y/4.),FMath::FloorToInt(K.Z/4.));
+    };
+    FArchitectRegions Source;
+    for (int32 Y = 0; Y < 2; ++Y)
+        for (int32 X = 0; X < 2; ++X)
+            if (!Source.Add({4,1351,427+X,1737+Y},Type,FGuid(1,2,3,4+X+2*Y))) return false;
+    TArray<FIntVector> Keys;
+    Source.Regions.GenerateKeyArray(Keys);
+    FArchitectRegions Frozen;
+    if (!Source.Snapshot(Keys,FArchitectRegions::EDetail::Distant,Frozen)) return false;
+    FBatch Page, Copy;
+    Page.Children = Keys;
+    Frozen.Build(Page);
+    TestEqual(TEXT("All exposed faces counted"),Page.Exposed,16);
+    TestTrue(TEXT("Horizon merges rectangles"),Page.Quads < Page.Exposed);
+    const auto Id = FStream::Signature(Frozen,Keys);
+    TArray<uint8> Bytes;
+    if (!FStream::Encode(Page,Id,Bytes) || !FStream::Decode(Bytes,Id,Copy)) return false;
+    TestTrue(TEXT("Body geometry roundtrip"),Copy.Positions == Page.Positions &&
+        Copy.Sections[0].Indices == Page.Sections[0].Indices && Copy.Sections[0].UV == Page.Sections[0].UV);
+    TestFalse(TEXT("Wrong page"),FStream::Decode(Bytes,FBlake3::HashBuffer(Bytes.GetData(),Bytes.Num()),Copy));
+    Bytes[20] ^= 1;
+    TestFalse(TEXT("Corrupt page"),FStream::Decode(Bytes,Id,Copy));
+    Bytes.SetNum(32);
+    TestFalse(TEXT("Short page"),FStream::Decode(Bytes,Id,Copy));
+
+    FArchitectRegions Border;
+    FArchitectCell Left{4,1351,427,1737};
+    for (; Left.U < 550; ++Left.U)
+    {
+        auto Right = Left;
+        ++Right.U;
+        if (!Border.Add(Left,Type,FGuid(1,2,3,1)) || !Border.Add(Right,Type,FGuid(1,2,3,2))) return false;
+        const auto K = Border.Cells.FindChecked(Left).Key;
+        if (Parent(K) != Parent(Border.Cells.FindChecked(Right).Key))
+        {
+            Keys = {K};
+            FArchitectRegions A,B;
+            if (!Border.Snapshot(Keys,FArchitectRegions::EDetail::Distant,A)) return false;
+            Border.Remove(Right);
+            if (!Border.Snapshot(Keys,FArchitectRegions::EDetail::Distant,B)) return false;
+            TestTrue(TEXT("Neighbour changes key"),FStream::Signature(A,Keys) != FStream::Signature(B,Keys));
+            Page.Children = Keys;
+            A.Build(Page);
+            TestEqual(TEXT("Cross-page face hidden"),Page.Exposed,5);
+            B.Build(Page);
+            TestEqual(TEXT("Cross-page face restored"),Page.Exposed,6);
+            break;
+        }
+        Border.Remove(Left);
+        Border.Remove(Right);
+    }
+    if (Border.Cells.Num() != 1) return false;
+    FStream Stream;
+    auto Start = [&]()
+    {
+        for (auto& Pair : Border.Regions) Pair.Value.bResidencyDirty = false;
+        Stream.Tick(Border,true);
+    };
+    Start();
+    Border.Remove(Left);
+    if (!Border.Add(Left,TEXT("GraniteBlock"),FGuid(1,2,3,3))) return false;
+    Start();
+    const double Deadline = FPlatformTime::Seconds()+5.;
+    while (Stream.bPending && FPlatformTime::Seconds()<Deadline)
+    {
+        FPlatformProcess::Sleep(.001f);
+        Stream.Tick(Border,false);
+    }
+    TestEqual(TEXT("Obsolete result discarded"),Stream.Stale,1);
+    if (Border.Batches.Num() != 1) return false;
+    TestEqual(TEXT("Replacement visible"),Border.Batches.CreateConstIterator().Value().Sections[0].Material,
+        FName(TEXT("GraniteBlock")));
     return true;
 }
 #endif

@@ -1,4 +1,5 @@
 #include "ArchitectRegions.h"
+#include "ArchitectPageStream.h"
 
 #include "Async/ParallelFor.h"
 #include "DynamicMesh/DynamicMesh3.h"
@@ -172,7 +173,7 @@ void FArchitectRegions::AddShape(const FArchitectBlockTarget& Target, FName Mate
 {
     const FVector Center = Target.Center();
     auto& Region = Regions.FindOrAdd(RegionKey(Center));
-    FShape Shape{CastChecked<UProceduralMeshComponent>(Actor.GetRootComponent()), Material, Bounds, Center, {}, {}, {}};
+    FShape Shape{CastChecked<UProceduralMeshComponent>(Actor.GetRootComponent()), Material, Bounds, Center, {}, {}, {}, {}};
     if (Target.CellGrid && Target.CellGrid->bSphere) Shape.SphereOrigin = Target.CellGrid->Point(FVector::ZeroVector);
     Region.Shapes.Add(MoveTemp(Shape));
     Region.Bounds += Bounds;
@@ -267,6 +268,19 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
     const double Start = TraceRegions.GetValueOnGameThread() ? FPlatformTime::Seconds() : 0.;
     int32 Changes = 0;
     using EDetail = FArchitectRegions::EDetail;
+    if (Data.Stream && Data.Stream->Deferred)
+    {
+        auto& Last = Data.Stream->Priorities;
+        bool bMoved = Last.Num() != Observers.Num();
+        for (int32 I = 0; !bMoved && I < Observers.Num(); ++I)
+            bMoved = !Observers[I].Equals(Last[I],100.);
+        if (bMoved)
+        {
+            Last.Reset();
+            Last.Append(Observers.GetData(),Observers.Num());
+            Data.bChanged = true;
+        }
+    }
     const auto Relative = Frame.GetRelativeTransform(Planet.GetActorTransform());
     if (!Relative.Equals(Data.RelativeFrame))
     {
@@ -280,6 +294,7 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
         double DistanceSq = TNumericLimits<double>::Max();
         for (const FVector& Observer : Observers)
             DistanceSq = FMath::Min(DistanceSq, Region.Bounds.ComputeSquaredDistanceToPoint(Observer));
+        Region.DistanceSq = DistanceSq;
 
         // Different enter/leave radii prevent churning physics and components at a boundary.
         const double Near = CollisionCm + (Region.Detail == EDetail::Full ? 400. : 0.);
@@ -326,13 +341,68 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
         // Only distant quads and simplified sphere skins change topology.
         if (Region.bResidencyDirty || Region.Detail == EDetail::Distant || Desired == EDetail::Distant
             || Region.Shapes.ContainsByPredicate([](const auto& Shape) { return Shape.SphereOrigin.IsSet(); }))
-            Region.bDirty = Data.bChanged = true;
+        {
+            Data.bChanged = true;
+            // Streamed LOD changes are coalesced at the parent. Only content
+            // changes invalidate a page whose selected detail hasn't changed.
+            if (!Data.Stream || Region.bResidencyDirty) Region.bDirty = true;
+        }
         Region.Detail = Desired;
         Region.bResidencyDirty = false;
     }
     if (Start)
         UE_LOG(LogTemp, Display, TEXT("Architect residency changed=%d ms=%.4f"), Changes, (FPlatformTime::Seconds()-Start)*1000.);
-    if (!Data.bChart && Data.bChanged) Data.PresentNative(Planet);
+    if (!Data.bChart && (Data.bChanged || (Data.Stream && Data.Stream->NeedsTick()))) Data.PresentNative(Planet);
+    return true;
+}
+
+void UArchitectBlockWorld::EnableRegionStreaming(AActor& Planet)
+{
+    auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
+    if (!State.Stored) State.Stored = MakeShared<FArchitectRegions>();
+    if (!State.Stored->Stream)
+    {
+        State.Stored->Stream = MakeShared<FArchitectPageStream>();
+        State.Stored->bChanged = true;
+    }
+}
+
+bool FArchitectRegions::Snapshot(const TArray<FIntVector>& Children, EDetail Detail, FArchitectRegions& Out) const
+{
+    for (const auto& Key : Children)
+    {
+        const FRegion& Source = Regions.FindChecked(Key);
+        auto& Copy = Out.Regions.Add(Key);
+        Copy.Detail = Detail;
+        Copy.Members = Source.Members;
+        for (const auto& Cell : Copy.Members)
+        {
+            Out.Cells.Add(Cell, Cells.FindChecked(Cell));
+            for (int32 Side = 0; Side < 6; ++Side)
+            {
+                const int32 Split = Side == 1 ? SplitCount(Cell) : 1;
+                for (int32 X = 0; X < Split; ++X)
+                    for (int32 Y = 0; Y < Split; ++Y)
+                    {
+                        const auto Adjacent = Neighbour(Cell, Side, X, Y);
+                        if (const auto* Record = Cells.Find(Adjacent);
+                            Record && BatchKey(Record->Key) != BatchKey(Key))
+                            Out.Cells.Add(Adjacent, *Record);
+                    }
+            }
+        }
+        for (const auto& Shape : Source.Shapes)
+        {
+            auto* Native = Shape.Native.Get();
+            const auto* Section = Native ? Native->GetProcMeshSection(0) : nullptr;
+            if (!Section) return false;
+            auto& S = Copy.Shapes.AddDefaulted_GetRef();
+            S.Material = Shape.Material;
+            S.Center = Shape.Center;
+            S.SphereOrigin = Shape.SphereOrigin;
+            S.Snapshot = MakeShared<FProcMeshSection>(*Section);
+        }
+    }
     return true;
 }
 
@@ -401,33 +471,52 @@ void FArchitectRegions::Build(FBatch& Region)
             const uint8 Flag = 1 << Side;
             if (Consumed.FindRef(C) & Flag) continue;
 
-            // At distance merge short runs within one region only. Never bridge
-            // an opening, a material boundary or a change in grid resolution.
-            int32 Run = 1;
+            // Horizon parents can merge across child boundaries. Extend a
+            // rectangle only if every face is exposed and has the same stock.
+            int32 Run = 1, Rows = 1;
             if (Regions.FindChecked(Record.Key).Detail == EDetail::Distant && Split == 1)
             {
-                auto Next = C;
-                for (; Run < 4; ++Run)
+                const auto At = [&](int32 X, int32 Y)
                 {
-                    if (Side < 2) ++Next.U;
-                    else ++Next.RadiusMeters;
+                    auto Next = C;
+                    if (Side < 2) { Next.U += X; Next.V += Y; }
+                    else
+                    {
+                        Next.RadiusMeters += X;
+                        if (Side & 1) Next.V += Y;
+                        else Next.U += Y;
+                    }
+                    return Next;
+                };
+                const auto CanMerge = [&](const FCell& Next)
+                {
                     const auto* Other = Cells.Find(Next);
-                    if (!Other || Other->Key != Record.Key || Other->Material != Record.Material
-                        || SplitCount(Next) != 1 || Cells.Contains(Neighbour(Next, Side))
-                        || (Consumed.FindRef(Next) & Flag)) break;
-                    Consumed.FindOrAdd(Next) |= Flag;
+                    return Other && Other->Material == Record.Material &&
+                        (Other->Key == Record.Key || (Region.bDistant && BatchKey(Other->Key) == BatchKey(Record.Key))) &&
+                        SplitCount(Next) == 1 && !Cells.Contains(Neighbour(Next, Side)) && !(Consumed.FindRef(Next) & Flag);
+                };
+                while (Run < 4 && CanMerge(At(Run,0))) ++Run;
+                while (Region.bDistant && Rows < 4)
+                {
+                    int32 X = 0;
+                    while (X < Run && CanMerge(At(X,Rows))) ++X;
+                    if (X != Run) break;
+                    ++Rows;
                 }
+                for (int32 Y = 0; Y < Rows; ++Y)
+                    for (int32 X = 0; X < Run; ++X) Consumed.FindOrAdd(At(X,Y)) |= Flag;
             }
             Consumed.FindOrAdd(C) |= Flag;
             const double U = C.U, V = C.V;
             if (Side < 2)
             {
                 const double R = Lower + 100.*Side;
-                Quad(C.Point(U,V,R), C.Point(U+Run,V,R), C.Point(U+Run,V+1,R), C.Point(U,V+1,R));
+                Quad(C.Point(U,V,R), C.Point(U+Run,V,R), C.Point(U+Run,V+Rows,R), C.Point(U,V+Rows,R));
             }
             else
             {
-                const FVector2D Corners[] = {{U,V},{U+1,V},{U+1,V+1},{U,V+1}};
+                const double W = Side & 1 ? 1 : Rows, H = Side & 1 ? Rows : 1;
+                const FVector2D Corners[] = {{U,V},{U+W,V},{U+W,V+H},{U,V+H}};
                 const auto A = Corners[Side-2], B = Corners[(Side-1)%4];
                 const double R = Lower + 100.*Run;
                 for (int32 I = 0; I < Split; ++I)
@@ -448,9 +537,14 @@ void FArchitectRegions::Build(FBatch& Region)
         auto& Source = Regions.FindChecked(Key);
         for (auto& Shape : Source.Shapes)
         {
-            auto* Native = Shape.Native.Get();
-            if (!Native) continue;
-            const auto& Mesh = *Native->GetProcMeshSection(0);
+            const FProcMeshSection* Geometry = Shape.Snapshot.Get();
+            if (!Geometry)
+            {
+                auto* Native = Shape.Native.Get();
+                if (!Native) continue;
+                Geometry = Native->GetProcMeshSection(0);
+            }
+            const auto& Mesh = *Geometry;
             auto& S = SectionFor(Shape.Material);
             const auto Emit = [&](const FProcMeshVertex& V)
             {
@@ -585,12 +679,24 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
 {
     const bool bAll = bChartChanged || !bChart;
     bChart = true;
-    if (!bAll && !bChanged) return;
+    if (!bAll && !bChanged && !(Stream && Stream->NeedsTick())) return;
     const double Start = TraceRegions.GetValueOnGameThread() ? FPlatformTime::Seconds() : 0.;
     double BuildSeconds = 0.;
     int32 Built = 0;
     const auto Frame = RelativeFrame * Planet.GetActorTransform();
-    if (bChanged)
+    if (Stream)
+    {
+        if (bChanged || Stream->NeedsTick())
+        {
+            const int32 Before = Stream->Hits + Stream->Misses;
+            Stream->Tick(*this, bChanged);
+            if (Start)
+                UE_LOG(LogTemp, Display, TEXT("Architect stream accepted=%d hits=%d misses=%d jobs=%d gameMs=%.4f"),
+                    Stream->Hits + Stream->Misses - Before, Stream->Hits, Stream->Misses,
+                    Stream->Jobs.Num(), (FPlatformTime::Seconds()-Start)*1000.);
+        }
+    }
+    else if (bChanged)
     {
         for (auto& Pair : Batches) Pair.Value.Children.Reset();
         for (auto& Pair : Regions)
@@ -617,7 +723,7 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             It.RemoveCurrent();
             continue;
         }
-        if (bRebuild)
+        if (bRebuild && !Stream)
         {
             const double Before = Start ? FPlatformTime::Seconds() : 0.;
             Build(R);
@@ -645,6 +751,8 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
     }, bParallelProjection ? EParallelForFlags::Unbalanced : EParallelForFlags::ForceSingleThread);
     const double ProjectSeconds = Start ? FPlatformTime::Seconds() - ProjectStart : 0.;
     int32 Uploads = 0, Reused = 0;
+    TArray<FVector> Points, Normals;
+    TArray<FProcMeshTangent> Tangents;
     for (const auto& Item : Work)
     {
         auto& R = *Item.Batch;
@@ -674,28 +782,28 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
         {
             auto& S = R.Sections[I];
             const int32 Count = S.Corners.Num();
-            S.Points.SetNumUninitialized(Count);
-            S.Normals.SetNumUninitialized(Count);
-            S.Tangents.SetNumUninitialized(Count);
-            for (int32 J = 0; J < Count; ++J) S.Points[J] = R.Projected[S.Corners[J]];
+            Points.SetNumUninitialized(Count);
+            Normals.SetNumUninitialized(Count);
+            Tangents.SetNumUninitialized(Count);
+            for (int32 J = 0; J < Count; ++J) Points[J] = R.Projected[S.Corners[J]];
             for (int32 J = 0, K = 0; J < S.QuadVertices; J += 4, K += 6)
             {
-                const FVector& A = S.Points[J];
-                const FVector N = FVector::CrossProduct(S.Points[S.Indices[K+2]] - A,
-                    S.Points[S.Indices[K+1]] - A).GetSafeNormal();
-                const FVector T = FVector::VectorPlaneProject(S.Points[J+1] - A,N).GetSafeNormal();
-                const FProcMeshTangent Basis(T, FVector::DotProduct(FVector::CrossProduct(N,T), S.Points[J+3]-A) < 0.);
+                const FVector& A = Points[J];
+                const FVector N = FVector::CrossProduct(Points[S.Indices[K+2]] - A,
+                    Points[S.Indices[K+1]] - A).GetSafeNormal();
+                const FVector T = FVector::VectorPlaneProject(Points[J+1] - A,N).GetSafeNormal();
+                const FProcMeshTangent Basis(T, FVector::DotProduct(FVector::CrossProduct(N,T), Points[J+3]-A) < 0.);
                 for (int32 L = J; L < J + 4; ++L)
                 {
-                    S.Normals[L] = N;
-                    S.Tangents[L] = Basis;
+                    Normals[L] = N;
+                    Tangents[L] = Basis;
                 }
             }
             for (int32 J = S.QuadVertices; J < Count; J += 3)
             {
                 const int32 Base = J - S.QuadVertices;
-                const FVector X = S.Points[J+1] - S.Points[J];
-                const FVector Y = S.Points[J+2] - S.Points[J];
+                const FVector X = Points[J+1] - Points[J];
+                const FVector Y = Points[J+2] - Points[J];
                 const FVector N = (Y ^ X).GetSafeNormal(TNumericLimits<double>::Min());
                 const FVector2D U = S.UV[J+1] - S.UV[J], V = S.UV[J+2] - S.UV[J];
                 const FVector Tangent = (X*V.Y - Y*U.Y) * FMath::Sign(FVector2D::CrossProduct(U, V));
@@ -706,16 +814,16 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
                 for (int32 L = 0; L < 3; ++L)
                 {
                     const auto Normal = Rotation.RotateVector(Frame.TransformVectorNoScale(S.SourceNormals[Base+L]));
-                    S.Normals[J+L] = Normal;
-                    S.Tangents[J+L] = FProcMeshTangent(FVector::VectorPlaneProject(Tangent,Normal).GetSafeNormal(),false);
+                    Normals[J+L] = Normal;
+                    Tangents[J+L] = FProcMeshTangent(FVector::VectorPlaneProject(Tangent,Normal).GetSafeNormal(),false);
                 }
             }
             if (bRebuild)
             {
-                Mesh->CreateMeshSection(I, S.Points, S.Indices, S.Normals, S.UV, {}, S.Tangents, false);
+                Mesh->CreateMeshSection(I, Points, S.Indices, Normals, S.UV, {}, Tangents, false);
                 Mesh->SetMaterial(I, UArchitectBlockWorld::SurfaceMaterial(S.Material));
             }
-            else Mesh->UpdateMeshSection(I, S.Points, S.Normals, {}, {}, S.Tangents);
+            else Mesh->UpdateMeshSection(I, Points, Normals, {}, {}, Tangents);
         }
         if (!Mesh->IsRegistered()) Mesh->RegisterComponent();
         if (Presentation && Presentation->OnUpload) Presentation->OnUpload(*Mesh);
@@ -754,7 +862,8 @@ FString FArchitectRegions::Stats() const
         Quads += R.Quads;
     }
     return FString::Printf(TEXT("cells=%d regions=%d near=%d mid=%d far=%d meshes=%d sections=%d exposed=%d quads=%d batchedShapes=%d triangles=%d"),
-        Cells.Num(), Regions.Num(), NearCount, MidCount, FarCount, Meshes, Sections, Exposed, Quads, Shapes, Triangles);
+        Cells.Num(), Regions.Num(), NearCount, MidCount, FarCount, Meshes, Sections, Exposed, Quads, Shapes, Triangles)
+        + (Stream ? Stream->Stats(*this) : FString());
 }
 
 FString UArchitectBlockWorld::RegionalStats(const AActor& Planet) const

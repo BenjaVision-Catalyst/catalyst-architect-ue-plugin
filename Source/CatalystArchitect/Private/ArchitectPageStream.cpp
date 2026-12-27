@@ -1,0 +1,367 @@
+#include "ArchitectPageStream.h"
+
+#include "Async/Async.h"
+#include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+
+namespace
+{
+constexpr int32 MaxFile = 48 * 1024 * 1024;
+constexpr int32 Version = 1;
+constexpr int32 MaxJobs = 4;
+constexpr int32 MaxPerFrame = 2;
+TAutoConsoleVariable<int32> MaxPages(TEXT("Architect.StreamPages"), 192, TEXT("Resident regional meshes per planet."));
+TAutoConsoleVariable<int32> MaxCorners(TEXT("Architect.StreamCorners"), 1500000, TEXT("Maximum resident regional vertex references."));
+TAutoConsoleVariable<int32> MaxSections(TEXT("Architect.StreamSections"), 640, TEXT("Maximum resident regional material sections."));
+
+FIntVector Parent(const FIntVector& Child)
+{
+    return FIntVector(FMath::FloorToInt(Child.X/4.),FMath::FloorToInt(Child.Y/4.),FMath::FloorToInt(Child.Z/4.));
+}
+
+template<typename T>
+void WriteArray(FMemoryWriter& Writer, const TArray<T>& Values)
+{
+    int32 Count = Values.Num();
+    Writer << Count;
+    if (Count) Writer.Serialize(const_cast<T*>(Values.GetData()), int64(Count) * sizeof(T));
+}
+
+template<typename T>
+bool ReadArray(FMemoryReader& Reader, TArray<T>& Values)
+{
+    int32 Count = 0;
+    Reader << Count;
+    if (Reader.IsError() || Count < 0 || Count > (Reader.TotalSize()-Reader.Tell()) / int64(sizeof(T))) return false;
+    Values.SetNumUninitialized(Count);
+    if (Count) Reader.Serialize(Values.GetData(), int64(Count)*sizeof(T));
+    return !Reader.IsError();
+}
+}
+
+int32 FArchitectRegions::FBatch::Corners() const
+{
+    int32 Total = 0;
+    for (const auto& S : Sections) Total += S.Corners.Num();
+    return Total;
+}
+
+int64 FArchitectRegions::FBatch::Bytes() const
+{
+    int64 Total = Positions.GetAllocatedSize() + Projected.GetAllocatedSize() + Uploaded.GetAllocatedSize()
+        + Samples.GetAllocatedSize() + Between.GetAllocatedSize() + Children.GetAllocatedSize() + Sections.GetAllocatedSize();
+    for (const auto& S : Sections)
+        Total += S.Corners.GetAllocatedSize() + S.UV.GetAllocatedSize() + S.Indices.GetAllocatedSize()
+            + S.SourceNormals.GetAllocatedSize();
+    return Total;
+}
+
+FBlake3Hash FArchitectPageStream::Signature(const FArchitectRegions& Input, const TArray<FIntVector>& Keys)
+{
+    FBlake3 Hash;
+    const auto Add = [&](const auto& Value) { Hash.Update(&Value,sizeof(Value)); };
+    const auto Material = [&](FName Name)
+    {
+        const auto S = Name.ToString();
+        Add(S.Len());
+        Hash.Update(*S, S.Len()*sizeof(TCHAR));
+    };
+    Add(Version);
+    Add(Keys.Num());
+    for (const auto& Key : Keys)
+    {
+        const auto& R = Input.Regions.FindChecked(Key);
+        Add(Key);
+        Add(R.Detail);
+        Add(R.Members.Num());
+        for (const auto& Cell : R.Members)
+        {
+            const auto& Record = Input.Cells.FindChecked(Cell);
+            Add(Cell.Face); Add(Cell.RadiusMeters); Add(Cell.U); Add(Cell.V);
+            Add(Record.Id);
+            Material(Record.Material);
+        }
+        Add(R.Shapes.Num());
+        for (const auto& Shape : R.Shapes)
+        {
+            Material(Shape.Material);
+            Add(Shape.Center);
+            Add(Shape.SphereOrigin.IsSet());
+            if (Shape.SphereOrigin) Add(*Shape.SphereOrigin);
+            const auto& Mesh = *Shape.Snapshot;
+            Add(Mesh.ProcIndexBuffer.Num());
+            for (uint32 Index : Mesh.ProcIndexBuffer)
+            {
+                const auto& V = Mesh.ProcVertexBuffer[Index];
+                Add(V.Position); Add(V.Normal); Add(V.UV0);
+            }
+        }
+    }
+    // Only face occupancy outside the parent affects its output. The
+    // snapshot inserts neighbours in deterministic traversal order.
+    const auto Root = Parent(Keys[0]);
+    for (const auto& Pair : Input.Cells)
+    {
+        if (Parent(Pair.Value.Key) == Root) continue;
+        const auto& C = Pair.Key;
+        Add(C.Face); Add(C.RadiusMeters); Add(C.U); Add(C.V);
+    }
+    return Hash.Finalize();
+}
+
+bool FArchitectPageStream::Encode(const FBatch& Batch, const FBlake3Hash& Id, TArray<uint8>& Bytes)
+{
+    // Local disposable format. Store only body-local inputs to projection.
+    Bytes.Reset();
+    if (Batch.Bytes() > MaxFile || Batch.Sections.Num() > 1024) return false;
+    FMemoryWriter Writer(Bytes);
+    auto Key = Id;
+    int32 Faces = Batch.Exposed, Quads = Batch.Quads, Sections = Batch.Sections.Num();
+    uint8 Far = Batch.bDistant;
+    Writer << Key << Faces << Quads << Far << Sections;
+    WriteArray(Writer, Batch.Positions);
+    for (const auto& S : Batch.Sections)
+    {
+        auto Name = S.Material.ToString();
+        int32 N = S.QuadVertices;
+        WriteArray(Writer,Name.GetCharArray());
+        Writer << N;
+        WriteArray(Writer,S.Corners);
+        WriteArray(Writer,S.UV);
+        WriteArray(Writer,S.Indices);
+        WriteArray(Writer,S.SourceNormals);
+    }
+    auto Digest = FBlake3::HashBuffer(Bytes.GetData(), Bytes.Num());
+    Writer << Digest;
+    return !Writer.IsError() && Bytes.Num() <= MaxFile;
+}
+
+bool FArchitectPageStream::Decode(const TArray<uint8>& Bytes, const FBlake3Hash& Id, FBatch& Out)
+{
+    if (Bytes.Num() < 80 || Bytes.Num() > MaxFile) return false;
+    const int32 Len = Bytes.Num() - sizeof(FBlake3Hash);
+    const auto Sum = FBlake3::HashBuffer(Bytes.GetData(), Len);
+    if (FMemory::Memcmp(Sum.GetBytes(), Bytes.GetData()+Len, sizeof(Sum))) return false;
+    FMemoryReader Reader(Bytes);
+    FBatch B;
+    int32 Count = 0;
+    uint8 Far = 0;
+    FBlake3Hash Key;
+    Reader << Key << B.Exposed << B.Quads << Far << Count;
+    if (Key != Id || Count < 0 || Count > 1024 || Far > 1 || B.Exposed < 0 || B.Quads < 0 ||
+        !ReadArray(Reader, B.Positions)) return false;
+    for (const auto& P : B.Positions) if (P.ContainsNaN()) return false;
+    B.bDistant = Far != 0;
+    B.Sections.SetNum(Count);
+    for (auto& S : B.Sections)
+    {
+        FString Name;
+        if (!ReadArray(Reader,Name.GetCharArray()) || Name.GetCharArray().IsEmpty() ||
+            Name.GetCharArray().Last() != 0) return false;
+        Reader << S.QuadVertices;
+        if (Reader.IsError() || Name.IsEmpty() || Name.Len() >= NAME_SIZE ||
+            !ReadArray(Reader,S.Corners) || !ReadArray(Reader,S.UV) ||
+            !ReadArray(Reader,S.Indices) || !ReadArray(Reader,S.SourceNormals)) return false;
+        S.Material = FName(*Name);
+        const int32 N = S.Corners.Num(), Q = S.QuadVertices;
+        if (Q < 0 || Q > N || Q%4 || (N-Q)%3 || S.SourceNormals.Num()!=N-Q ||
+            S.UV.Num()!=N || S.Indices.Num()!=Q/4*6+N-Q) return false;
+        for (int32 I : S.Corners) if (!B.Positions.IsValidIndex(I)) return false;
+        for (int32 I : S.Indices) if (!S.Corners.IsValidIndex(I)) return false;
+        for (const auto& V : S.UV) if (V.ContainsNaN()) return false;
+        for (const auto& V : S.SourceNormals) if (V.ContainsNaN()) return false;
+    }
+    if (Reader.IsError() || Reader.Tell()!=Len) return false;
+    Out = MoveTemp(B);
+    return true;
+}
+
+namespace
+{
+TUniquePtr<FArchitectPageStream::FResult> LoadPage(FArchitectRegions& Input, const TArray<FIntVector>& Children,
+    const FString& Directory)
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(Architect_ReadOrBuildPage);
+    auto Result = MakeUnique<FArchitectPageStream::FResult>();
+    const auto Id = FArchitectPageStream::Signature(Input,Children);
+    const FString Path = Directory / (LexToString(Id) + TEXT(".page"));
+    auto& Files = IFileManager::Get();
+    TArray<uint8> Bytes;
+    const int64 Size = Files.FileSize(*Path);
+    if (Size > 0 && Size <= MaxFile && FFileHelper::LoadFileToArray(Bytes,*Path) &&
+        FArchitectPageStream::Decode(Bytes,Id,Result->Batch))
+    {
+        Result->bHit = true;
+        Result->Batch.Children = Children;
+        return Result;
+    }
+    Result->Batch.Children = Children;
+    const double Start = FPlatformTime::Seconds();
+    Input.Build(Result->Batch);
+    Result->BuildMs = (FPlatformTime::Seconds()-Start)*1000.;
+    if (FArchitectPageStream::Encode(Result->Batch,Id,Bytes))
+    {
+        Files.MakeDirectory(*Directory,true);
+        const FString Temp = Path + TEXT(".") + FGuid::NewGuid().ToString() + TEXT(".tmp");
+        Result->bSaved = FFileHelper::SaveArrayToFile(Bytes,*Temp) && Files.Move(*Path,*Temp,true);
+        if (!Result->bSaved) Files.Delete(*Temp);
+    }
+    return Result;
+}
+}
+
+bool FArchitectPageStream::NeedsTick() const
+{
+    return bPending || PageLimit != FMath::Max(1,MaxPages.GetValueOnGameThread()) ||
+        CornerLimit != FMath::Max(1,MaxCorners.GetValueOnGameThread()) ||
+        SectionLimit != FMath::Max(1,MaxSections.GetValueOnGameThread());
+}
+
+void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
+{
+    TRACE_CPUPROFILER_EVENT_SCOPE(Architect_StreamPages);
+    PageLimit = FMath::Max(1,MaxPages.GetValueOnGameThread());
+    CornerLimit = FMath::Max(1,MaxCorners.GetValueOnGameThread());
+    SectionLimit = FMath::Max(1,MaxSections.GetValueOnGameThread());
+
+    if (bChanged)
+    {
+        TMap<FIntVector,FTarget> Next;
+        for (auto& Pair : Data.Regions)
+        {
+            auto& Child = Pair.Value;
+            if (Child.bResidencyDirty) continue;
+            auto& Target = Next.FindOrAdd(Parent(Pair.Key));
+            if (Target.Children.IsEmpty()) Target.bDirty = false;
+            Target.Children.Add(Pair.Key);
+            Target.DistanceSq = FMath::Min(Target.DistanceSq,Child.DistanceSq);
+            if (Child.Detail != EDetail::Distant && Target.Detail == EDetail::Distant)
+                Target.Detail = EDetail::Surface;
+            if (Child.Detail == EDetail::Full && Child.Shapes.ContainsByPredicate(
+                [](const auto& Shape){return Shape.SphereOrigin.IsSet();}))
+                Target.Detail = EDetail::Full;
+            Target.bDirty |= Child.bDirty;
+            Child.bDirty = false;
+        }
+        for (auto& Pair : Next)
+        {
+            auto& T = Pair.Value;
+            const auto* Before = Targets.Find(Pair.Key);
+            if (!T.bDirty && Before && Before->Children == T.Children && Before->Detail == T.Detail)
+            {
+                T.Serial = Before->Serial;
+                T.Corners = Before->Corners;
+                T.Sections = Before->Sections;
+                T.bDirty = Before->bDirty;
+            }
+            else
+            {
+                T.Serial = ++Serial;
+                T.bDirty = true;
+                // Retain the previous surface until the replacement is ready.
+                if (const auto* Current = Data.Batches.Find(Pair.Key))
+                {
+                    T.Corners = Current->Corners();
+                    T.Sections = Current->Sections.Num();
+                }
+            }
+        }
+        Targets = MoveTemp(Next);
+        Targets.GenerateKeyArray(Order);
+        Order.Sort([&](const auto& A, const auto& B)
+        {
+            const double L = Targets.FindChecked(A).DistanceSq, R = Targets.FindChecked(B).DistanceSq;
+            return L != R ? L < R : A.X != B.X ? A.X < B.X : A.Y != B.Y ? A.Y < B.Y : A.Z < B.Z;
+        });
+    }
+
+    // Consume at most two results. Account for the replacement before
+    // installation so a newly loaded near page can displace an older far one.
+    TArray<TPair<FIntVector,TUniquePtr<FResult>>> Ready;
+    for (int32 I = Jobs.Num()-1; I >= 0 && Ready.Num() < MaxPerFrame; --I)
+    {
+        auto& Job = Jobs[I];
+        if (!Job.Work.IsReady()) continue;
+        auto Result = Job.Work.Consume();
+        auto* T = Targets.Find(Job.Key);
+        if (T && T->Serial == Job.Serial)
+        {
+            T->Corners = Result->Batch.Corners();
+            T->Sections = Result->Batch.Sections.Num();
+            Hits += Result->bHit;
+            Misses += !Result->bHit;
+            Writes += Result->bSaved;
+            PeakBuildMs = FMath::Max(PeakBuildMs,Result->BuildMs);
+            Ready.Emplace(Job.Key,MoveTemp(Result));
+        }
+        else ++Stale;
+        Jobs.RemoveAtSwap(I);
+    }
+    int32 Pages = PageLimit, Corners = CornerLimit, Sections = SectionLimit;
+    Deferred = 0;
+    for (const auto& K : Order)
+    {
+        auto& T = Targets.FindChecked(K);
+        T.bSelected = Pages > 0 && T.Corners <= Corners && T.Sections <= Sections;
+        if (!T.bSelected) { ++Deferred; continue; }
+        --Pages;
+        Corners -= T.Corners;
+        Sections -= T.Sections;
+    }
+    for (auto It = Data.Batches.CreateIterator(); It; ++It)
+    {
+        auto* T = Targets.Find(It.Key());
+        if (T && T->bSelected) continue;
+        if (auto* Mesh = It.Value().Mesh.Get()) Mesh->DestroyComponent();
+        if (T) T->bDirty = true;
+        It.RemoveCurrent();
+        ++Evictions;
+    }
+    for (auto& Pair : Ready)
+    {
+        auto& T = Targets.FindChecked(Pair.Key);
+        if (!T.bSelected) { T.bDirty = true; continue; }
+        auto& B = Data.Batches.FindOrAdd(Pair.Key);
+        Pair.Value->Batch.Mesh = B.Mesh;
+        B = MoveTemp(Pair.Value->Batch);
+        B.bDirty = true;
+        T.bDirty = false;
+    }
+    int32 Started = 0;
+    bPending = !Jobs.IsEmpty();
+    const double Until = FPlatformTime::Seconds()+.001;
+    for (const auto& K : Order)
+    {
+        auto& T = Targets.FindChecked(K);
+        if (!T.bSelected || !T.bDirty) continue;
+        bPending = true;
+        if (Started >= MaxPerFrame || Jobs.Num() >= MaxJobs || FPlatformTime::Seconds() > Until) break;
+        if (Jobs.ContainsByPredicate([&](const FJob& Job){ return Job.Key == K; })) continue;
+        auto Input = MakeUnique<FArchitectRegions>();
+        if (!Data.Snapshot(T.Children,T.Detail,*Input)) continue;
+        const auto Directory = FPaths::ProjectSavedDir() / TEXT("Architect/Geometry");
+        Jobs.Add(FJob{K,T.Serial,Async(EAsyncExecution::ThreadPool,
+            [Input=MoveTemp(Input),Keys=T.Children,Directory](){ return LoadPage(*Input,Keys,Directory); })});
+        ++Started;
+    }
+}
+
+FString FArchitectPageStream::Stats(const FArchitectRegions& Data) const
+{
+    int32 Corners = 0, Far = 0, Sections = 0;
+    int64 Bytes = 0;
+    for (const auto& Pair : Data.Batches)
+    {
+        Corners += Pair.Value.Corners();
+        Far += Pair.Value.bDistant;
+        Sections += Pair.Value.Sections.Num();
+        Bytes += Pair.Value.Bytes();
+    }
+    return FString::Printf(TEXT(" pages=%d/%d horizon=%d pending=%d jobs=%d deferred=%d hits=%d misses=%d writes=%d stale=%d evicted=%d cpuBytes=%lld corners=%d/%d parts=%d/%d cap=%d peakBuildMs=%.3f"),
+        Data.Batches.Num(),Targets.Num(),Far,int32(bPending),Jobs.Num(),Deferred,Hits,Misses,Writes,Stale,
+        Evictions,Bytes,Corners,CornerLimit,Sections,SectionLimit,PageLimit,PeakBuildMs);
+}
