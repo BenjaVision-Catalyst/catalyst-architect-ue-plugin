@@ -64,6 +64,14 @@ struct FArchitectRegions
         bool bInChart = false;
         bool bDistant = false;
         bool bUpload = false;
+        bool bRootOnly = false;
+        double MaxReuseErrorCm = 0.;
+        void SetObserverDistance(double DistanceSq)
+        {
+            // Maintain the near fit. Beyond 25 m permit another 0.1 mrad
+            // of angular error, capped at two centimetres even at the horizon.
+            MaxReuseErrorCm = FMath::Clamp((FMath::Sqrt(DistanceSq)-2500.)*.0001,.05,2.);
+        }
         FTransform Pose = FTransform::Identity;
         void ProjectVertices(const FTransform& Frame, TFunctionRef<bool(const FVector&, FVector&)> Project,
             bool bRebuild, bool bAllowReuse, bool bRadial = false);

@@ -14,7 +14,7 @@ struct FArchitectPageStream
         EDetail Detail = EDetail::Distant;
         uint64 Serial = 0;
         int32 Corners = 0, Sections = 0;
-        bool bDirty = true, bSelected = false;
+        bool bDirty = true, bSelected = false, bLimited = false;
     };
     struct FResult
     {
@@ -38,6 +38,9 @@ struct FArchitectPageStream
     int32 PageLimit = 0, CornerLimit = 0, SectionLimit = 0;
     double PeakBuildMs = 0.;
     bool bPending = false;
+    bool bNativeHierarchy = false;
+    // Native roots stay on their transform anchors when a CPU source is retired.
+    void RequestSource(const FIntVector& Key);
     bool NeedsTick() const;
     void Tick(FArchitectRegions& Data, bool bChanged);
     FString Stats(const FArchitectRegions& Data) const;

@@ -769,7 +769,7 @@ void FArchitectRegions::FBatch::ProjectVertices(const FTransform& Frame,
             Translation += Projected[I] - Rotation.RotateVector(Uploaded[I]);
         Translation /= Uploaded.Num();
         const FTransform Candidate(Rotation, Translation);
-        const double ToleranceSq = FMath::Square(bDistant ? .3 : .05); // cm
+        const double ToleranceSq = FMath::Square(MaxReuseErrorCm>0. ? MaxReuseErrorCm : (bDistant ? .3 : .05));
         int32 I = 0;
         for (; I < Uploaded.Num(); ++I)
             if (FVector::DistSquared(Candidate.TransformPosition(Uploaded[I]), Projected[I]) > ToleranceSq)
@@ -782,6 +782,9 @@ void FArchitectRegions::FBatch::ProjectVertices(const FTransform& Frame,
         }
     }
 
+    // An anchor has no CPU sections to upload. Keep its last verified
+    // transform and vertex reference until the source is reloaded.
+    if (bRootOnly) { bInChart = bWasInChart; return; }
     const FVector Pivot = Projected[0];
     Pose = FTransform(Pivot);
     for (auto& P : Projected) P -= Pivot;
@@ -806,6 +809,11 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
 {
     const bool bAll = bChartChanged || !bChart;
     bChart = true;
+    if (Stream && Stream->bNativeHierarchy != (Presentation && Presentation->bNativeHierarchy))
+    {
+        Stream->bNativeHierarchy = Presentation && Presentation->bNativeHierarchy;
+        bChanged = true;
+    }
     if (!bAll && !bChanged && !(Stream && Stream->NeedsTick())) return;
     const double Start = TraceRegions.GetValueOnGameThread() ? FPlatformTime::Seconds() : 0.;
     double BuildSeconds = 0.;
@@ -836,7 +844,7 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             Batch.Children.Add(Pair.Key);
         }
     }
-    struct FWork { FBatch* Batch; bool bRebuild; };
+    struct FWork { FBatch* Batch; bool bRebuild; FIntVector Key; };
     TArray<FWork, TInlineAllocator<128>> Work;
     for (auto It = Batches.CreateIterator(); It; ++It)
     {
@@ -865,7 +873,16 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             continue;
         }
 
-        Work.Add(FWork{&R, bRebuild});
+        if (Stream && Stream->bNativeHierarchy)
+        {
+            double Nearest = TNumericLimits<double>::Max();
+            for (const auto& Child : R.Children)
+                if (const auto* Region = Regions.Find(Child))
+                    Nearest = FMath::Min(Nearest, Region->DistanceSq);
+            R.SetObserverDistance(Nearest);
+        }
+        else R.MaxReuseErrorCm = 0.;
+        Work.Add(FWork{&R, bRebuild, It.Key()});
     }
 
     const double ProjectStart = Start ? FPlatformTime::Seconds() : 0.;
@@ -884,6 +901,12 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
     {
         auto& R = *Item.Batch;
         const bool bRebuild = Item.bRebuild;
+        if (R.bRootOnly && R.bUpload)
+        {
+            // Retain the last verified chart until the original source is back.
+            Stream->RequestSource(Item.Key);
+            continue;
+        }
         auto* Mesh = R.Mesh.Get();
         if (!Mesh)
         {

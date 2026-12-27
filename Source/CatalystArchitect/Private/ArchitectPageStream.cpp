@@ -14,7 +14,7 @@ constexpr int32 MaxFile = 48 * 1024 * 1024;
 constexpr int32 Version = 1;
 constexpr int32 MaxJobs = 4;
 constexpr int32 MaxPerFrame = 2;
-TAutoConsoleVariable<int32> MaxPages(TEXT("Architect.StreamPages"), 192, TEXT("Resident regional meshes per planet."));
+TAutoConsoleVariable<int32> MaxPages(TEXT("Architect.StreamPages"), 192, TEXT("Resident CPU source pages. Installed Nanite roots have a separate payload budget."));
 TAutoConsoleVariable<int32> MaxCorners(TEXT("Architect.StreamCorners"), 1500000, TEXT("Maximum resident regional vertex references."));
 TAutoConsoleVariable<int32> MaxSections(TEXT("Architect.StreamSections"), 640, TEXT("Maximum resident regional material sections."));
 
@@ -215,6 +215,15 @@ TUniquePtr<FArchitectPageStream::FResult> LoadPage(FArchitectRegions& Input, con
 }
 }
 
+void FArchitectPageStream::RequestSource(const FIntVector& Key)
+{
+    if (auto* Target = Targets.Find(Key))
+    {
+        Target->bDirty = true;
+        bPending = true;
+    }
+}
+
 bool FArchitectPageStream::NeedsTick() const
 {
     return bPending || PageLimit != FMath::Max(1,MaxPages.GetValueOnGameThread()) ||
@@ -251,6 +260,9 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         for (auto& Pair : Next)
         {
             auto& T = Pair.Value;
+            // One input for native Nanite at every distance. Moving the player
+            // should not regenerate a differently simplified source mesh.
+            if (bNativeHierarchy) T.Detail = EDetail::Full;
             const auto* Before = Targets.Find(Pair.Key);
             if (!T.bDirty && Before && Before->Children == T.Children && Before->Detail == T.Detail)
             {
@@ -258,6 +270,7 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
                 T.Corners = Before->Corners;
                 T.Sections = Before->Sections;
                 T.bDirty = Before->bDirty;
+                T.bLimited = Before->bLimited;
             }
             else
             {
@@ -313,10 +326,42 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         Corners -= T.Corners;
         Sections -= T.Sections;
     }
+    int32 Staging = 0;
+    bool bWaiting = false;
     for (auto It = Data.Batches.CreateIterator(); It; ++It)
     {
         auto* T = Targets.Find(It.Key());
-        if (T && T->bSelected) continue;
+        if (T && T->bSelected)
+        {
+            T->bLimited = false;
+            if (It.Value().bRootOnly) T->bDirty = true;
+            continue;
+        }
+        if (T && bNativeHierarchy && It.Value().Positions.IsEmpty() && !T->bDirty) continue;
+        if (T && bNativeHierarchy && It.Value().Mesh.IsValid())
+        {
+            auto& B = It.Value();
+            if (B.bRootOnly) continue;
+            auto* Mesh = B.Mesh.Get();
+            if (!T->bDirty && Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady")))
+            {
+                // Keep the original position samples for verified reprojection,
+                // and the registered component as the native mesh's parent.
+                Mesh->ClearAllMeshSections();
+                B.Sections.Empty();
+                B.Projected.Empty();
+                B.bRootOnly = true;
+                ++Evictions;
+                continue;
+            }
+            if (!Mesh->ComponentHasTag(TEXT("ArchitectNaniteLimited")))
+            {
+                if (!T->bDirty) ++Staging;
+                bWaiting = true;
+                continue;
+            }
+            T->bLimited = true;
+        }
         if (auto* Mesh = It.Value().Mesh.Get()) Mesh->DestroyComponent();
         if (T) T->bDirty = true;
         It.RemoveCurrent();
@@ -325,7 +370,8 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
     for (auto& Pair : Ready)
     {
         auto& T = Targets.FindChecked(Pair.Key);
-        if (!T.bSelected) { T.bDirty = true; continue; }
+        if (!T.bSelected && (!bNativeHierarchy || Staging>=MaxJobs)) { T.bDirty = true; continue; }
+        if (!T.bSelected) { ++Staging; bWaiting=true; }
         auto& B = Data.Batches.FindOrAdd(Pair.Key);
         Pair.Value->Batch.Mesh = B.Mesh;
         B = MoveTemp(Pair.Value->Batch);
@@ -333,12 +379,13 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         T.bDirty = false;
     }
     int32 Started = 0;
-    bPending = !Jobs.IsEmpty();
+    bPending = !Jobs.IsEmpty() || bWaiting;
     const double Until = FPlatformTime::Seconds()+.001;
     for (const auto& K : Order)
     {
         auto& T = Targets.FindChecked(K);
-        if (!T.bSelected || !T.bDirty) continue;
+        if (!T.bDirty) continue;
+        if (!T.bSelected && (!bNativeHierarchy || T.bLimited || Staging+Jobs.Num()>=MaxJobs)) continue;
         bPending = true;
         if (Started >= MaxPerFrame || Jobs.Num() >= MaxJobs || FPlatformTime::Seconds() > Until) break;
         if (Jobs.ContainsByPredicate([&](const FJob& Job){ return Job.Key == K; })) continue;
@@ -353,16 +400,18 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
 
 FString FArchitectPageStream::Stats(const FArchitectRegions& Data) const
 {
-    int32 Corners = 0, Far = 0, Sections = 0;
+    int32 Corners = 0, Far = 0, Sections = 0, Roots = 0;
     int64 Bytes = 0;
     for (const auto& Pair : Data.Batches)
     {
         Corners += Pair.Value.Corners();
+        Roots += Pair.Value.bRootOnly;
         Far += Pair.Value.bDistant;
         Sections += Pair.Value.Sections.Num();
         Bytes += Pair.Value.Bytes();
     }
     return FString::Printf(TEXT(" pages=%d/%d horizon=%d pending=%d jobs=%d deferred=%d hits=%d misses=%d writes=%d stale=%d evicted=%d cpuBytes=%lld corners=%d/%d parts=%d/%d cap=%d peakBuildMs=%.3f"),
         Data.Batches.Num(),Targets.Num(),Far,int32(bPending),Jobs.Num(),Deferred,Hits,Misses,Writes,Stale,
-        Evictions,Bytes,Corners,CornerLimit,Sections,SectionLimit,PageLimit,PeakBuildMs);
+        Evictions,Bytes,Corners,CornerLimit,Sections,SectionLimit,PageLimit,PeakBuildMs)
+        + FString::Printf(TEXT(" sourcePages=%d rootsOnly=%d hierarchy=%d"),Data.Batches.Num()-Roots,Roots,int32(bNativeHierarchy));
 }

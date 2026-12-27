@@ -694,6 +694,22 @@ bool FArchitectProjectionTest::RunTest(const FString&)
     const auto Identity = [](const FVector& P, FVector& Q) { Q = P; return true; };
     R.ProjectVertices(FTransform::Identity, Identity, true, true);
     TestTrue(TEXT("Initial upload"), R.bUpload);
+    auto Far = R;
+    Far.SetObserverDistance(FMath::Square(50000.));
+    TestEqual(TEXT("Horizon reuse is capped"),Far.MaxReuseErrorCm,2.);
+    const auto WarpOne = [](const FVector& P, FVector& Q)
+        { Q=P; if (P.X==10.) Q.Z+=1.; return true; };
+    Far.ProjectVertices(FTransform::Identity,WarpOne,false,true);
+    TestFalse(TEXT("Subpixel distant motion preserves the hierarchy"),Far.bUpload);
+    Far.SetObserverDistance(FMath::Square(1500.));
+    TestEqual(TEXT("Near fit keeps the original half millimetre bound"),Far.MaxReuseErrorCm,.05);
+    Far.bRootOnly = true;
+    Far.ProjectVertices(FTransform::Identity,WarpOne,false,true);
+    TestTrue(TEXT("Evicted CPU source needs reloading without losing its old reference"),
+        Far.bUpload && Far.Uploaded==R.Uploaded);
+    Far.bRootOnly = false;
+    Far.ProjectVertices(FTransform::Identity,WarpOne,false,true);
+    TestTrue(TEXT("Near geometry refreshes on re-entry"),Far.bUpload && Far.Uploaded!=R.Uploaded);
     const FTransform Motion(FQuat(FVector::UpVector, .3), FVector(300,400,500));
     double Warp = 0.;
     const auto Chart = [&](const FVector& P, FVector& Q)

@@ -12,6 +12,7 @@ struct FArchitectPresentation
     // Only for charts affine in altitude with a contiguous radial domain.
     TOptional<FVector> RadialCenter;
     TFunction<void(class UProceduralMeshComponent&)> OnUpload;
+    bool bNativeHierarchy = false;
 };
 
 USTRUCT()
