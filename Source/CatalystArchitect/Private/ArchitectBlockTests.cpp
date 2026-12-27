@@ -721,6 +721,21 @@ bool FArchitectProjectionTest::RunTest(const FString&)
     R.ProjectVertices(FTransform::Identity, [](const FVector& P, FVector& Q)
         { Q = P + FVector(1,2,3); return P.X != 10.; }, false, true);
     TestTrue(TEXT("Chart edge resets the entire batch"), R.bUpload && R.Uploaded == R.Positions);
+    FArchitectRegions::FBatch Column;
+    Column.Positions = {{1,0,0},{2,0,0},{3,0,0},{2,1,0}};
+    int32 Calls = 0;
+    Column.ProjectVertices(FTransform::Identity, [&](const FVector& P, FVector& Q)
+    {
+        ++Calls;
+        Q = P + FVector(10,20,30);
+        return true;
+    }, true, true, true);
+    TestEqual(TEXT("Project column endpoints and the separate ray"), Calls, 3);
+    TestTrue(TEXT("Interior altitude follows the chart"),
+        Column.Pose.TransformPosition(Column.Uploaded[1]).Equals(FVector(12,20,30)));
+    Column.ProjectVertices(FTransform::Identity, [](const FVector& P, FVector& Q)
+        { Q = P * 2.; return P.X < 3.; }, false, true, true);
+    TestTrue(TEXT("Endpoint outside chart restores entire column"), Column.Uploaded[1].Equals(FVector(1,0,0)));
     return true;
 }
 

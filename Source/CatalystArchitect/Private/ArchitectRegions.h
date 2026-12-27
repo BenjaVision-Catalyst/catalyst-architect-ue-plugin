@@ -38,6 +38,7 @@ struct FArchitectRegions
     struct FRegion
     {
         TArray<FArchitectCell> Members;
+        TArray<FVector> Centers;
         TArray<FShape> Shapes;
         FBox Bounds = FBox(ForceInit);
         EDetail Detail = EDetail::Distant;
@@ -51,6 +52,10 @@ struct FArchitectRegions
         TArray<FSection> Sections;
         TArray<FVector> Positions;
         TArray<FVector> Projected;
+        struct FBetween { int32 Index, Low, High; double Alpha; };
+        TArray<int32> Samples;
+        TArray<FBetween> Between;
+        void IndexRays();
         // Local vertices from the last upload, never from a previous approximation.
         TArray<FVector> Uploaded;
         FIntVector Basis = FIntVector(-1);
@@ -59,7 +64,7 @@ struct FArchitectRegions
         bool bUpload = false;
         FTransform Pose = FTransform::Identity;
         void ProjectVertices(const FTransform& Frame, TFunctionRef<bool(const FVector&, FVector&)> Project,
-            bool bRebuild, bool bAllowReuse);
+            bool bRebuild, bool bAllowReuse, bool bRadial = false);
         TWeakObjectPtr<UProceduralMeshComponent> Mesh;
         int32 Exposed = 0, Quads = 0;
     };
@@ -79,7 +84,7 @@ struct FArchitectRegions
     void RemoveShape(const FArchitectBlockTarget& Target, AActor& Actor);
     void Build(FBatch& Batch);
     void Present(const AActor& Planet, bool bChartChanged, TFunctionRef<bool(const FVector&, FVector&)> Project,
-        bool bParallelProjection = false);
+        bool bParallelProjection = false, const FArchitectPresentation* Presentation = nullptr);
     void PresentNative(const AActor& Planet);
     FString Stats() const;
 };

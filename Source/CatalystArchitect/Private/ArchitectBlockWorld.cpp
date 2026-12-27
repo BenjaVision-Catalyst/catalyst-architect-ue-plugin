@@ -1418,7 +1418,8 @@ void UArchitectBlockWorld::ReleaseActor(AActor& Planet, const FArchitectBlockTar
 }
 
 void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChanged,
-    TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition, bool bParallelProjection)
+    TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition, bool bParallelProjection,
+    const FArchitectPresentation* Presentation)
 {
     auto* State = Planets.Find(FObjectKey(&Planet));
     if (!State)
@@ -1426,7 +1427,7 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
         return;
     }
 
-    if (State->Stored) State->Stored->Present(Planet, bChartChanged, ProjectPosition, bParallelProjection);
+    if (State->Stored) State->Stored->Present(Planet, bChartChanged, ProjectPosition, bParallelProjection, Presentation);
     TArray<FVector> Positions, Normals;
     TArray<FProcMeshTangent> Tangents;
     for (int32 Index = bChartChanged ? 0 : State->NumPresented; Index < State->Placed.Num(); ++Index)

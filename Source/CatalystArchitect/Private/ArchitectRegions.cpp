@@ -204,6 +204,7 @@ bool FArchitectRegions::Add(const FCell& Cell, FName Definition, FGuid Id)
     Addresses.Add(Id, Cell);
     auto& Region = Regions.FindOrAdd(Key);
     Region.Members.Add(Cell);
+    Region.Centers.Add(Point);
     Region.Bounds += Point;
     Region.bResidencyDirty = Region.bDirty = true;
     DirtyNeighbours(Cell);
@@ -216,7 +217,9 @@ void FArchitectRegions::Remove(const FCell& Cell)
     if (!Cells.RemoveAndCopyValue(Cell, Record)) return;
     Addresses.Remove(Record.Id);
     auto& Region = Regions.FindChecked(Record.Key);
-    Region.Members.RemoveSwap(Cell);
+    const int32 Member = Region.Members.Find(Cell);
+    Region.Members.RemoveAtSwap(Member);
+    Region.Centers.RemoveAtSwap(Member);
     if (Region.Members.IsEmpty() && Region.Shapes.IsEmpty())
     {
         if (auto* Batch = Batches.Find(BatchKey(Record.Key))) Batch->bDirty = true;
@@ -299,14 +302,16 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
                     Mesh->SetCollisionEnabled(bNear ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
 
             }
-            for (const auto& Cell : Region.Members)
+            for (int32 Index = 0; Index < Region.Members.Num(); ++Index)
             {
+                const auto& Cell = Region.Members[Index];
+                const FVector& Center = Region.Centers[Index];
+                double Nearest = TNumericLimits<double>::Max();
+                for (const auto& Point : Observers)
+                    Nearest = FMath::Min(Nearest, FVector::DistSquared(Center, Point));
                 auto* Block = State->Slots.FindRef({Cell, {}}).Get();
                 const double Range = CollisionCm + (Block ? 400. : 0.);
-                const FVector Center = Cell.Center();
-                bool bActivate = false;
-                for (const auto& Point : Observers)
-                    if (Desired == EDetail::Full && FVector::DistSquared(Center, Point) <= Range*Range) { bActivate = true; break; }
+                const bool bActivate = Desired == EDetail::Full && Nearest <= Range*Range;
                 if (bActivate && !Block)
                 {
                     const auto& R = Data.Cells.FindChecked(Cell);
@@ -466,15 +471,56 @@ void FArchitectRegions::Build(FBatch& Region)
     }
 }
 
+void FArchitectRegions::FBatch::IndexRays()
+{
+    Samples.Reset();
+    Between.Reset();
+    struct FEnds { int32 Low, High; };
+    TMap<FVector3f,FEnds> Rays;
+    Rays.Reserve(Positions.Num());
+    for (int32 I = 0; I < Positions.Num(); ++I)
+    {
+        const FVector3f Key(Positions[I].GetSafeNormal());
+        auto& Ends = Rays.FindOrAdd(Key, FEnds{I,I});
+        const double R2 = Positions[I].SizeSquared();
+        if (R2 < Positions[Ends.Low].SizeSquared()) Ends.Low = I;
+        if (R2 > Positions[Ends.High].SizeSquared()) Ends.High = I;
+    }
+    for (int32 I = 0; I < Positions.Num(); ++I)
+    {
+        const auto [Low, High] = Rays.FindChecked(FVector3f(Positions[I].GetSafeNormal()));
+        if (I != Low && I != High)
+        {
+            const auto& A = Positions[Low];
+            const auto& B = Positions[High];
+            const double Length = B.Size() - A.Size();
+            if (Length > 1.e-6 && (A.GetSafeNormal() - B.GetSafeNormal()).SizeSquared() < 1.e-28)
+            {
+                const double Alpha = (Positions[I].Size() - A.Size()) / Length;
+                if (FMath::Lerp(A,B,Alpha).Equals(Positions[I], 1.e-8))
+                {
+                    Between.Add({I,Low,High,Alpha});
+                    continue;
+                }
+            }
+        }
+        Samples.Add(I);
+    }
+}
+
 void FArchitectRegions::FBatch::ProjectVertices(const FTransform& Frame,
-    TFunctionRef<bool(const FVector&, FVector&)> Project, bool bRebuild, bool bAllowReuse)
+    TFunctionRef<bool(const FVector&, FVector&)> Project, bool bRebuild, bool bAllowReuse, bool bRadial)
 {
     // Only plain buffers and an immutable projection enter the parallel pass.
     const bool bWasInChart = bInChart;
     bInChart = true;
     Projected.SetNumUninitialized(Positions.Num());
-    for (int32 I = 0; I < Positions.Num(); ++I)
+    if (bRebuild) { Samples.Reset(); Between.Reset(); }
+    if (bRadial && Samples.IsEmpty()) IndexRays();
+    const int32 Count = bRadial ? Samples.Num() : Positions.Num();
+    for (int32 K = 0; K < Count; ++K)
     {
+        const int32 I = bRadial ? Samples[K] : K;
         if (Project(Frame.TransformPosition(Positions[I]), Projected[I])) continue;
         // Treat the whole batch consistently at the chart boundary.
         bInChart = false;
@@ -482,6 +528,10 @@ void FArchitectRegions::FBatch::ProjectVertices(const FTransform& Frame,
             Projected[J] = Frame.TransformPosition(Positions[J]);
         break;
     }
+
+    if (bRadial && bInChart)
+        for (const auto& P : Between)
+            Projected[P.Index] = FMath::Lerp(Projected[P.Low], Projected[P.High], P.Alpha);
 
     // Chart motion often amounts to a rigid transform over one batch. Estimate
     // it using a wide triangle, then check every vertex against this chart.
@@ -531,7 +581,7 @@ void FArchitectRegions::FBatch::ProjectVertices(const FTransform& Frame,
 }
 
 void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
-    TFunctionRef<bool(const FVector&, FVector&)> Project, bool bParallelProjection)
+    TFunctionRef<bool(const FVector&, FVector&)> Project, bool bParallelProjection, const FArchitectPresentation* Presentation)
 {
     const bool bAll = bChartChanged || !bChart;
     bChart = true;
@@ -586,10 +636,12 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
     }
 
     const double ProjectStart = Start ? FPlatformTime::Seconds() : 0.;
+    const bool bRadial = Presentation && Presentation->RadialCenter &&
+        Frame.GetLocation().Equals(*Presentation->RadialCenter, 1.e-8);
     ParallelFor(Work.Num(), [&](int32 Index)
     {
         const auto& Item = Work[Index];
-        Item.Batch->ProjectVertices(Frame, Project, Item.bRebuild, bParallelProjection);
+        Item.Batch->ProjectVertices(Frame, Project, Item.bRebuild, bParallelProjection, bRadial);
     }, bParallelProjection ? EParallelForFlags::Unbalanced : EParallelForFlags::ForceSingleThread);
     const double ProjectSeconds = Start ? FPlatformTime::Seconds() - ProjectStart : 0.;
     int32 Uploads = 0, Reused = 0;
@@ -666,6 +718,7 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             else Mesh->UpdateMeshSection(I, S.Points, S.Normals, {}, {}, S.Tangents);
         }
         if (!Mesh->IsRegistered()) Mesh->RegisterComponent();
+        if (Presentation && Presentation->OnUpload) Presentation->OnUpload(*Mesh);
     }
     if (Start)
         UE_LOG(LogTemp, Display, TEXT("Architect presentation rebuilt=%d buildMs=%.4f totalMs=%.4f projectMs=%.4f reused=%d uploads=%d"),

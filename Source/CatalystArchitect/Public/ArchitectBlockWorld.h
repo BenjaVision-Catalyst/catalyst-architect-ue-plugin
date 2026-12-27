@@ -6,6 +6,14 @@
 #include "UObject/ObjectKey.h"
 #include "ArchitectBlockWorld.generated.h"
 
+// Optional game renderer. The source remains authoritative through swaps.
+struct FArchitectPresentation
+{
+    // Only for charts affine in altitude with a contiguous radial domain.
+    TOptional<FVector> RadialCenter;
+    TFunction<void(class UProceduralMeshComponent&)> OnUpload;
+};
+
 USTRUCT()
 struct CATALYSTARCHITECT_API FArchitectCell
 {
@@ -140,7 +148,8 @@ public:
 
     /** Only opt into parallel projection for an immutable, thread-safe chart. */
     void PresentBlocks(const AActor& Planet, bool bChartChanged,
-        TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition, bool bParallelProjection = false);
+        TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition, bool bParallelProjection = false,
+        const FArchitectPresentation* Presentation = nullptr);
     void RestoreNativeBlocks(const AActor& Planet);
 
 private:
