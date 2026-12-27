@@ -4,6 +4,7 @@
 #include "DynamicMesh/DynamicMesh3.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInterface.h"
 
 namespace
@@ -12,6 +13,8 @@ using FCell = FArchitectCell;
 constexpr double RegionCm = 800.;
 constexpr double CollisionCm = 1500.;
 constexpr double DetailCm = 8000.;
+TAutoConsoleVariable<int32> TraceRegions(TEXT("Architect.TraceRegions"), 0,
+    TEXT("Log game-thread region residency and mesh timings per pass."));
 
 // Bottom, top, then the four edges in the same order as BuildCell.
 // Resolution doubles at some layer boundaries: a parent has four top neighbours.
@@ -260,6 +263,8 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
     if (!State || !State->Stored) return true;
     auto& Data = *State->Stored;
     bool bShapeTransition = false;
+    const double Start = TraceRegions.GetValueOnGameThread() ? FPlatformTime::Seconds() : 0.;
+    int32 Changes = 0;
     using EDetail = FArchitectRegions::EDetail;
     const auto Relative = Frame.GetRelativeTransform(Planet.GetActorTransform());
     if (!Relative.Equals(Data.RelativeFrame))
@@ -304,6 +309,7 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
             }
         }
         if (Region.Detail == Desired && !Region.bResidencyDirty) continue;
+        ++Changes;
         if (Region.Detail == EDetail::Individual || Desired == EDetail::Individual || Region.bResidencyDirty)
         {
             for (const auto& Cell : Region.Members)
@@ -337,6 +343,8 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
                 }
         }
     }
+    if (Start)
+        UE_LOG(LogTemp, Display, TEXT("Architect residency changed=%d ms=%.4f"), Changes, (FPlatformTime::Seconds()-Start)*1000.);
     if (!Data.bChart && Data.bChanged) Data.PresentNative(Planet);
     return true;
 }
@@ -480,6 +488,9 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
     const bool bAll = bChartChanged || !bChart;
     bChart = true;
     if (!bAll && !bChanged) return;
+    const double Start = TraceRegions.GetValueOnGameThread() ? FPlatformTime::Seconds() : 0.;
+    double BuildSeconds = 0.;
+    int32 Built = 0;
     const auto Frame = RelativeFrame * Planet.GetActorTransform();
     if (bChanged)
     {
@@ -506,7 +517,13 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             It.RemoveCurrent();
             continue;
         }
-        if (bRebuild) Build(R);
+        if (bRebuild)
+        {
+            const double Before = Start ? FPlatformTime::Seconds() : 0.;
+            Build(R);
+            if (Start) BuildSeconds += FPlatformTime::Seconds() - Before;
+            ++Built;
+        }
         auto* Mesh = R.Mesh.Get();
         if (R.Positions.IsEmpty())
         {
@@ -589,6 +606,9 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
         }
         if (!Mesh->IsRegistered()) Mesh->RegisterComponent();
     }
+    if (Start)
+        UE_LOG(LogTemp, Display, TEXT("Architect presentation rebuilt=%d buildMs=%.4f totalMs=%.4f"),
+            Built, BuildSeconds*1000., (FPlatformTime::Seconds()-Start)*1000.);
     bChanged = false;
 }
 
