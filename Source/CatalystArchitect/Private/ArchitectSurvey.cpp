@@ -552,7 +552,8 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
             {
                 Best = FArchitectSurveyCircleSnap{Point, {Set.Id,
                     Centre - Normal * FArchitectCircleGrid::CourseCm,
-                    Normal, (Guide.TracePoint(1.) - Centre).GetSafeNormal(), Radius, Guide.TiltDegrees, bLevel}};
+                    Normal, (Guide.TracePoint(1.) - Centre).GetSafeNormal(), Radius, Guide.TiltDegrees, bLevel,
+                    Projection.MountPiece}};
                 BestDistanceSquared = DistanceSquared;
             }
         }
@@ -570,13 +571,14 @@ TOptional<FArchitectSurveyCellSnap> FArchitectSurveySession::SnapToMountedPlane(
         for (const auto& Set : Projection.Guides)
         {
             const auto& Guide = Set.Guide;
-            if (Guide.Shape != EArchitectSurveyShape::SinglePlane || Guide.TiltDegrees == FIntPoint::ZeroValue
+            if (Guide.Shape != EArchitectSurveyShape::SinglePlane
                 || (ExcludedGrid && ExcludedGrid->GridId() == Set.Id && ExcludedGrid->GridTilt() == Guide.TiltDegrees))
             {
                 continue;
             }
             const FArchitectSurveyCellGrid Grid{Set.Id,
-                FTransform(Guide.Tilt, Guide.Anchor - Guide.Tilt.RotateVector(Guide.Anchor)), Guide.TiltDegrees};
+                FTransform(Guide.Tilt, Guide.Anchor - Guide.Tilt.RotateVector(Guide.Anchor)), Guide.TiltDegrees,
+                false, Projection.MountPiece};
             const FVector At = Grid.SourcePoint(BodySurfacePoint);
             const FVector Along = FVector::CrossProduct(Guide.Normal, Guide.Anchor.GetSafeNormal());
             const auto Bearing = [&](const FVector& Point)
@@ -626,7 +628,7 @@ TOptional<FArchitectSurveyCellSnap> FArchitectSurveySession::SnapToMountedSphere
                 const FVector FirstRay = (Guide.TracePoint(1.) - Guide.Anchor).GetSafeNormal();
                 const FQuat Orientation = FRotationMatrix::MakeFromXZ(FirstRay, Guide.OrientedNormal()).ToQuat();
                 Best = FArchitectSurveyCellSnap{Guide.Anchor + Offset * (Radius / Distance),
-                    {Set.Id, FTransform(Orientation, Guide.Anchor), Guide.TiltDegrees, true}};
+                    {Set.Id, FTransform(Orientation, Guide.Anchor), Guide.TiltDegrees, true, Projection.MountPiece}};
                 BestDistance = Gap;
             }
         }
@@ -688,14 +690,14 @@ TOptional<FArchitectSurveyShot> FArchitectSurveySession::BeginShot() const
 }
 
 int32 FArchitectSurveySession::Deploy(const FArchitectSurveyShot& Shot, const FHitResult& Mount,
-    const FTransform& PlanetFrame)
+    const FTransform& PlanetFrame, FGuid MountPiece)
 {
     if (!Mount.IsValidBlockingHit())
     {
         return 0;
     }
     FArchitectSurveyProjection Projection{Shot.Id, PlanetFrame.InverseTransformPosition(Mount.ImpactPoint),
-        PlanetFrame.InverseTransformVectorNoScale(Mount.ImpactNormal).GetSafeNormal(), {}};
+        PlanetFrame.InverseTransformVectorNoScale(Mount.ImpactNormal).GetSafeNormal(), {}, MountPiece};
     const int32 Count = Locked.RemoveAll([&](const FArchitectSurveySetGuide& Guide)
     {
         if (!Shot.GuideIds.Contains(Guide.Id))

@@ -42,6 +42,8 @@ struct CATALYSTARCHITECT_API FArchitectCircleGrid
     FIntPoint TiltDegrees = FIntPoint::ZeroValue;
     UPROPERTY()
     bool bPlanetFollowing = false;
+    UPROPERTY()
+    FGuid MountPiece;
 
     static constexpr double CourseCm = 100.;
 

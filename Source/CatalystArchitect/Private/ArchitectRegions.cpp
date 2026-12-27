@@ -129,6 +129,21 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
     auto* State = Planets.Find(FObjectKey(&Planet));
     if (!State || !State->Stored) return true;
     auto& Data = *State->Stored;
+    // Wedges and clipped solids keep their exact surface, including at the horizon.
+    for (const auto& Entry : State->Exact)
+    {
+        auto* Actor = Entry.Value.Get();
+        if (!Actor) return false;
+        auto* Mesh = CastChecked<UProceduralMeshComponent>(Actor->GetRootComponent());
+        const bool bActive = Mesh->GetCollisionEnabled() != ECollisionEnabled::NoCollision;
+        const auto& Bounds = State->BoundsByActor.FindChecked(FObjectKey(Actor));
+        const double Range = CollisionCm + (bActive ? 400. : 0.);
+        bool bNear = false;
+        for (const auto& Point : Observers)
+            if (Bounds.ComputeSquaredDistanceToPoint(Point) <= Range*Range) { bNear = true; break; }
+        if (bActive != bNear)
+            Mesh->SetCollisionEnabled(bNear ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+    }
     using EDetail = FArchitectRegions::EDetail;
     const auto Relative = Frame.GetRelativeTransform(Planet.GetActorTransform());
     if (!Relative.Equals(Data.RelativeFrame))

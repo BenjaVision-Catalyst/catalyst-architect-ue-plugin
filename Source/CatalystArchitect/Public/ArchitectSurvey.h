@@ -87,6 +87,8 @@ struct CATALYSTARCHITECT_API FArchitectSurveyProjection
     FVector MountNormal = FVector::UpVector;
     UPROPERTY()
     TArray<FArchitectSurveySetGuide> Guides;
+    UPROPERTY()
+    FGuid MountPiece;
 };
 
 struct CATALYSTARCHITECT_API FArchitectSurveyShot
@@ -135,7 +137,8 @@ public:
     EArchitectSurveyEdit UpdateSquare(bool bDown, double Now, const FGuid& PointedGuideId = {});
     void CancelSquare(bool bDown);
     TOptional<FArchitectSurveyShot> BeginShot() const;
-    int32 Deploy(const FArchitectSurveyShot& Shot, const FHitResult& Mount, const FTransform& PlanetFrame);
+    int32 Deploy(const FArchitectSurveyShot& Shot, const FHitResult& Mount, const FTransform& PlanetFrame,
+        FGuid MountPiece = {});
     void SetMountedProjections(TArray<FArchitectSurveyProjection> InProjections);
     void RemoveLoadedGuides(const TSet<FGuid>& GuideIds);
     TOptional<double> GetClearHoldProgress(double Now) const;

@@ -48,6 +48,8 @@ struct CATALYSTARCHITECT_API FArchitectSurveyCellGrid
     FIntPoint TiltDegrees = FIntPoint::ZeroValue;
     UPROPERTY()
     bool bSphere = false;
+    UPROPERTY()
+    FGuid MountPiece;
 
     FVector Point(const FVector& Source) const { return BodyFromGrid.TransformPositionNoScale(Source); }
     FVector SourcePoint(const FVector& Point) const { return BodyFromGrid.InverseTransformPositionNoScale(Point); }
@@ -66,6 +68,7 @@ struct CATALYSTARCHITECT_API FArchitectBlockTarget
         return Circle ? Circle->Grid.Center(Circle->Slot) : (CellGrid ? CellGrid->Point(Cell.Center()) : Cell.Center());
     }
     FGuid GridId() const { return Circle ? Circle->Grid.Id : (CellGrid ? CellGrid->Id : FGuid()); }
+    FGuid MountPiece() const { return Circle ? Circle->Grid.MountPiece : (CellGrid ? CellGrid->MountPiece : FGuid()); }
     FIntPoint GridTilt() const
     {
         return Circle ? Circle->Grid.TiltDegrees : (CellGrid ? CellGrid->TiltDegrees : FIntPoint::ZeroValue);
@@ -124,6 +127,10 @@ public:
 
     /** Index accepted, ordinary cells independently of transient rendering and physics. */
     bool TrackCell(AActor& Planet, const FArchitectCell& Cell, FName Definition, const FGuid& Id);
+    /** Called once per accepted record, in Fabric append order, including on checkout. */
+    bool TrackPlacement(AActor& Planet, const FTransform& Frame, const FArchitectBlockTarget& Target,
+        FName Definition, FGuid Id);
+    FGuid IdentityOf(const AActor& Planet, const AActor* Block) const;
     FGuid PieceAt(const AActor& Planet, const FArchitectCell& Cell) const;
     bool UpdateResidency(AActor& Planet, const FTransform& PlanetFrame, TConstArrayView<FVector> BodyObservers);
     FString RegionalStats(const AActor& Planet) const;
@@ -159,6 +166,11 @@ private:
     struct FPlanetBlocks
     {
         TSharedPtr<FArchitectRegions> Stored;
+        struct FAccepted { FGuid Id; int32 Order; };
+        TMap<FArchitectBlockTarget, FAccepted> Accepted;
+        TMap<FObjectKey, FArchitectBlockTarget> ActorTargets;
+        TMap<FArchitectBlockTarget, TWeakObjectPtr<AActor>> Exact;
+        int32 NextOrder = 0;
         TArray<FPresentedBlock> Placed;
         int32 NumPresented = 0;
         TMap<FArchitectBlockTarget, TWeakObjectPtr<AActor>> Slots;

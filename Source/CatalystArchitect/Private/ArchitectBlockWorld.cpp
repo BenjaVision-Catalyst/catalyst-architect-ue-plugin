@@ -82,7 +82,8 @@ const TCHAR* MaterialPath(FName Definition)
         : TEXT("/Game/Catalyst/MaterialsTextures/Surfaces/Rock/Granite/GraniteRock_visscjf/Materials/MI_Granite_Rock_visscjf_4K.MI_Granite_Rock_visscjf_4K");
 }
 
-void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FArchitectSurveyCellGrid* Grid)
+void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FArchitectSurveyCellGrid* Grid,
+    const TSet<FArchitectCell>* Course = nullptr)
 {
     const auto Triangle = [&](FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis)
     {
@@ -151,6 +152,14 @@ void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FAr
         }
         for (int32 Edge = 0; Edge < 4; ++Edge)
         {
+            if (Course)
+            {
+                const FIntPoint Step[] = {{0,-1},{1,0},{0,1},{-1,0}};
+                auto Adjacent = Cell;
+                Adjacent.U += Step[Edge].X;
+                Adjacent.V += Step[Edge].Y;
+                if (Course->Contains(Adjacent)) continue;
+            }
             const FVector2D A = Corners[Edge];
             const FVector2D B = Corners[(Edge + 1) % 4];
             const FVector Base = Point(A, Lower);
@@ -164,6 +173,36 @@ void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FAr
             Triangle(Base, Point(B, Upper), Point(B, Lower), Across, Up);
         }
     }
+}
+
+// At high latitude a cell's axis-aligned bounds can span several neighbours.
+// Test actual support intervals before including an intact planet cell in a
+// cut. A separating projection proves there is no shared volume, even if the
+// other shape is concave. Touching faces are left intact.
+bool Separated(const FArchitectBrickMesh& A, const FArchitectBrickMesh& B)
+{
+    const FVector Delta = B.Center - A.Center;
+    const auto Separates = [&](const FVector& Axis)
+    {
+        double MinA = DBL_MAX, MaxA = -DBL_MAX, MinB = DBL_MAX, MaxB = -DBL_MAX;
+        for (const FVector& P : A.Vertices)
+        {
+            const double D = FVector::DotProduct(Axis,P);
+            MinA = FMath::Min(MinA,D);
+            MaxA = FMath::Max(MaxA,D);
+        }
+        for (const FVector& P : B.Vertices)
+        {
+            const double D = FVector::DotProduct(Axis,P+Delta);
+            MinB = FMath::Min(MinB,D);
+            MaxB = FMath::Max(MaxB,D);
+        }
+        return MaxA <= MinB || MaxB <= MinA;
+    };
+    for (const auto* Normals : {&B.Normals,&A.Normals})
+        for (int32 I=0; I<Normals->Num(); I+=3)
+            if (Separates((*Normals)[I])) return true;
+    return false;
 }
 
 template <typename FirstPoint, typename SecondPoint, typename Triangle>
@@ -557,6 +596,57 @@ const FArchitectBlockTarget* UArchitectBlockWorld::GuideOf(const AActor& Planet,
     return State && Block ? State->GuideActors.Find(FObjectKey(Block)) : nullptr;
 }
 
+FGuid UArchitectBlockWorld::IdentityOf(const AActor& Planet, const AActor* Block) const
+{
+    const auto* State = Planets.Find(FObjectKey(&Planet));
+    const auto* Target = State && Block ? State->ActorTargets.Find(FObjectKey(Block)) : nullptr;
+    const auto* Record = Target ? State->Accepted.Find(*Target) : nullptr;
+    return Record ? Record->Id : FGuid();
+}
+
+bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Frame,
+    const FArchitectBlockTarget& Target, FName Definition, FGuid Id)
+{
+    auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
+    if (!Id.IsValid() || State.Accepted.Contains(Target)) return false;
+    const bool bAttached = Target.GridId().IsValid();
+    auto* Actor = State.Slots.FindRef(Target).Get();
+    // Refit only against the accepted prefix. Loading by distance would reverse
+    // ownership when a newer planet cell intersects an older attached grid.
+    bool bNeedsFit = bAttached;
+    if (!bNeedsFit && !Actor && !State.Exact.IsEmpty())
+    {
+        const auto Point = Target.Center();
+        VisitBuckets(FBox(Point-FVector(300.), Point+FVector(300.)), [&](const FIntVector& Bucket)
+        {
+            if (const auto* Nearby = State.Nearby.Find(Bucket))
+                for (const auto& Candidate : *Nearby)
+                    if (Candidate.IsValid() && State.GuideActors.Contains(FObjectKey(Candidate.Get()))) bNeedsFit = true;
+        });
+    }
+    if (!Actor && bNeedsFit)
+    {
+        if (!Prepare(Planet, Frame, Target)) return false;
+        if (bAttached || PreparedMesh->bFitted)
+        {
+            if (!Reserve(Planet, Frame, Target, Definition, Id)) return false;
+            Finish(Id, true);
+            Actor = State.Slots.FindRef(Target).Get();
+            if (!Actor) return false;
+        }
+    }
+    if (bAttached || (Actor && Actor->ActorHasTag(TEXT("CatalystArchitectFittedBrick"))))
+    {
+        if (!State.Stored) State.Stored = MakeShared<FArchitectRegions>();
+        State.Exact.Add(Target, Actor);
+    }
+    else if (!TrackCell(Planet, Target.Cell, Definition, Id)) return false;
+    State.Accepted.Add(Target, FPlanetBlocks::FAccepted{Id, State.NextOrder++});
+    PreparedTarget.Reset();
+    PreparedMesh.Reset();
+    return true;
+}
+
 bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& PlanetFrame,
     const FArchitectBlockTarget& Target)
 {
@@ -623,8 +713,41 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
             }
         });
     }
-    auto Neighbors = Candidates.Array();
-    Neighbors.Sort([](const AActor& A, const AActor& B) { return A.GetFName().LexicalLess(B.GetFName()); });
+    struct FOperand
+    {
+        int32 Order;
+        const AActor* Actor;
+        FArchitectBlockTarget Address;
+    };
+    TArray<FOperand> Neighbors;
+    for (const AActor* Other : Candidates)
+    {
+        const auto& Address = State->ActorTargets.FindChecked(FObjectKey(Other));
+        const auto* Record = State->Accepted.Find(Address);
+        Neighbors.Add({Record ? Record->Order : MAX_int32, Other, Address});
+    }
+    // A distant planet cell can have no collision actor. Include it in the
+    // same ordered boolean operation without activating the whole region.
+    if (State && State->Stored && Target.GridId().IsValid())
+    {
+        const FBox Search = Brick->Bounds.ExpandBy(300.);
+        for (const auto& Pair : State->Stored->Regions)
+        {
+            if (!Search.Intersect(Pair.Value.Bounds)) continue;
+            for (const auto& Cell : Pair.Value.Members)
+            {
+                const FArchitectBlockTarget Address{Cell, {}};
+                if (State->Slots.FindRef(Address).IsValid() || !Search.IsInsideOrOn(Cell.Center())) continue;
+                if (const auto* Record = State->Accepted.Find(Address))
+                    Neighbors.Add({Record->Order, nullptr, Address});
+            }
+        }
+    }
+    Neighbors.Sort([](const FOperand& A, const FOperand& B)
+    {
+        if (A.Order != B.Order) return A.Order < B.Order;
+        return A.Actor && B.Actor && A.Actor->GetFName().LexicalLess(B.Actor->GetFName());
+    });
     TOptional<FDynamicMesh3> Solid;
     const auto WeldBrick = [&]
     {
@@ -633,16 +756,21 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
     double OriginalVolume = 0.;
     double Volume = 0.;
     TSet<FObjectKey> FittedAgainst;
-    for (const AActor* Other : Neighbors)
+    for (int32 Index = 0; Index < Neighbors.Num(); ++Index)
     {
-        auto* Mesh = CastChecked<UProceduralMeshComponent>(Other->GetRootComponent());
-        const FTransform& OtherFrame = Mesh->GetComponentTransform();
-        // Both solids use the new brick's local origin, away from planet-scale coordinates.
-        const FTransform OtherToBody = OtherFrame.GetRelativeTransform(PlanetFrame);
-        const FProcMeshSection* Section = Mesh->GetProcMeshSection(0);
-        const FBox OtherBounds = Section->SectionLocalBox.TransformBy(OtherToBody);
+        const FOperand& Operand = Neighbors[Index];
+        const AActor* Other = Operand.Actor;
+        const bool bOrdinary = !Operand.Address.GridId().IsValid() && State->Stored
+            && State->Stored->Cells.Contains(Operand.Address.Cell);
+        const auto* Section = Other && !bOrdinary
+            ? CastChecked<UProceduralMeshComponent>(Other->GetRootComponent())->GetProcMeshSection(0) : nullptr;
+        FArchitectBrickMesh Native;
+        Native.Center = Operand.Address.Center();
+        if (!Section) BuildCell(Native, Operand.Address.Cell, nullptr);
+        const FBox OtherBounds = Other ? State->BoundsByActor.FindChecked(FObjectKey(Other)) : Native.Bounds;
         const FBox Intersection = Brick->Bounds.Overlap(OtherBounds);
-        if (!Intersection.IsValid || Intersection.GetSize().GetMin() < .01)
+        if (!Intersection.IsValid || Intersection.GetSize().GetMin() < .01
+            || (bOrdinary && Separated(*Brick, Native)))
         {
             continue;
         }
@@ -651,32 +779,84 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
             Solid.Emplace(WeldBrick());
             OriginalVolume = Volume = FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(*Solid).X);
         }
-        const auto OtherSolid = WeldTriangles(Section->ProcIndexBuffer.Num(), [&](int32 I)
+        auto OtherSolid = WeldTriangles(Section ? Section->ProcIndexBuffer.Num() : Native.Indices.Num(), [&](int32 I)
         {
-            return OtherToBody.TransformPosition(Section->ProcVertexBuffer[Section->ProcIndexBuffer[I]].Position)
-                - Brick->Center;
+            const FVector P = Section ? Section->ProcVertexBuffer[Section->ProcIndexBuffer[I]].Position
+                : Native.Vertices[Native.Indices[I]];
+            return Native.Center - Brick->Center + P;
         });
+        // Consecutive intact neighbours on one planet course form one cutter.
+        // Subtracting their shared internal walls twice can leave open seams.
+        // Never group fitted pieces or cross an intervening foreign grid.
+        const auto& First = Operand.Address.Cell;
+        const auto SameCourse = [&](const FOperand& N)
+        {
+            const auto& C = N.Address.Cell;
+            return !N.Address.GridId().IsValid() && C.Face == First.Face && C.RadiusMeters == First.RadiusMeters
+                && State->Stored && State->Stored->Cells.Contains(C);
+        };
+        bool bCombined = false;
+        if (SameCourse(Operand))
+        {
+            TArray<FArchitectCell> Cells{First};
+            int32 Next = Index+1;
+            for (; Next < Neighbors.Num() && SameCourse(Neighbors[Next]); ++Next)
+            {
+                const auto& Cell = Neighbors[Next].Address.Cell;
+                FArchitectBrickMesh Test;
+                Test.Center = Cell.Center();
+                BuildCell(Test, Cell, nullptr);
+                const auto Touch = Brick->Bounds.Overlap(Test.Bounds);
+                if (Touch.IsValid && Touch.GetSize().GetMin() >= .01 && !Separated(*Brick, Test)) Cells.Add(Cell);
+            }
+            if (Cells.Num() > 1)
+            {
+                const TSet<FArchitectCell> Members(Cells);
+                FArchitectBrickMesh Skin;
+                Skin.Center = Brick->Center;
+                for (const auto& C : Cells) BuildCell(Skin, C, nullptr, &Members);
+                auto Joined = WeldTriangles(Skin.Indices.Num(), [&](int32 I) { return Skin.Vertices[Skin.Indices[I]]; });
+                if (Joined.IsClosed() && Joined.TriangleCount() == Skin.Indices.Num()/3)
+                {
+                    OtherSolid = MoveTemp(Joined);
+                    bCombined = true;
+                    Index = Next-1;
+                }
+            }
+        }
         if (!Solid->IsClosed() || !OtherSolid.IsClosed())
         {
+            UE_LOG(LogTemp, Log, TEXT("Architect fit rejected open input order=%d grouped=%d"), Operand.Order, bCombined);
             return false;
         }
         FDynamicMesh3 Cut;
-        FMeshBoolean Difference(&*Solid, &OtherSolid, &Cut, FMeshBoolean::EBooleanOp::Difference);
-        const bool bCut = Difference.Compute();
-        if (Cut.TriangleCount() == 0 || !bCut || !Cut.IsClosed())
+        bool bClosed = false;
+        for (const double Tolerance : {double(FMathf::ZeroTolerance), 1.e-8, 1.e-5})
         {
+            Cut = FDynamicMesh3();
+            FMeshBoolean Difference(&*Solid, &OtherSolid, &Cut, FMeshBoolean::EBooleanOp::Difference);
+            Difference.SnapTolerance = Tolerance;
+            if (!Difference.Compute() || !Cut.IsClosed()) continue;
+            bClosed = true;
+            break;
+        }
+        if (Cut.TriangleCount() == 0 || !bClosed)
+        {
+            UE_LOG(LogTemp, Log, TEXT("Architect fit rejected cut order=%d grouped=%d closed=%d triangles=%d"),
+                Operand.Order, bCombined, bClosed, Cut.TriangleCount());
             return false;
         }
         const double Remaining = FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Cut).X);
         if (Remaining < 1.)
         {
+            UE_LOG(LogTemp, Log, TEXT("Architect fit rejected consumed block order=%d"), Operand.Order);
             return false;
         }
         if (Volume - Remaining > .01)
         {
             *Solid = MoveTemp(Cut);
             Volume = Remaining;
-            FittedAgainst.Add(FObjectKey(Other));
+            if (Other && !bCombined) FittedAgainst.Add(FObjectKey(Other));
         }
     }
     if (OriginalVolume - Volume > .01)
@@ -686,6 +866,7 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
         Components.FindConnectedTriangles();
         if (Components.Num() != 1)
         {
+            UE_LOG(LogTemp, Log, TEXT("Architect fit rejected disconnected result components=%d"), Components.Num());
             return false;
         }
         WriteCut(*Brick, *Solid);
@@ -869,6 +1050,7 @@ void UArchitectBlockWorld::AdmitPiece(FPlanetBlocks& State, AActor& Block, const
     const FBox& Bounds)
 {
     Block.Tags.Add(TEXT("CatalystArchitectBlock"));
+    State.ActorTargets.Add(FObjectKey(&Block), Target);
     if (Target.Circle)
     {
         Block.Tags.Add(TEXT("CatalystArchitectCircleBrick"));
@@ -936,6 +1118,8 @@ void UArchitectBlockWorld::Finish(const FGuid& Request, bool bConfirmed)
     if (bConfirmed && Block && State && Planet)
     {
         AdmitPiece(*State, *Block, Reserved.Target, Reserved.Bounds);
+        if (GetWorld()->GetNetMode() != NM_Standalone)
+            State->Accepted.Add(Reserved.Target, FPlanetBlocks::FAccepted{Request, State->NextOrder++});
         if (Reserved.Piece)
         {
             PublishPiece(*State, *Planet, Reserved);
@@ -1003,15 +1187,18 @@ AActor* UArchitectBlockWorld::ReceivePiece(AActor& Planet, const FTransform& Pla
     {
         State.Slots.Add(Target, Block);
         AdmitPiece(State, *Block, Target, Brick.Bounds);
+        State.Accepted.Add(Target, FPlanetBlocks::FAccepted{Piece.Id, State.NextOrder++});
     }
     return Block;
 }
 
 void UArchitectBlockWorld::RetirePiece(AActor& Planet, const FArchitectBlockTarget& Target, AActor& Block)
 {
-    if (auto* State = Planets.Find(FObjectKey(&Planet)); State && State->Stored && !Target.Circle && !Target.CellGrid)
+    if (auto* State = Planets.Find(FObjectKey(&Planet)))
     {
-        State->Stored->Remove(Target.Cell);
+        State->Accepted.Remove(Target);
+        State->Exact.Remove(Target);
+        if (State->Stored && !Target.GridId().IsValid()) State->Stored->Remove(Target.Cell);
     }
     ReleaseActor(Planet, Target, Block);
 }
@@ -1039,6 +1226,7 @@ void UArchitectBlockWorld::ReleaseActor(AActor& Planet, const FArchitectBlockTar
         State->Slots.Remove(Target);
         const FObjectKey Key(&Block);
         State->GuideActors.Remove(Key);
+        State->ActorTargets.Remove(Key);
         FBox Bounds(ForceInit);
         if (State->BoundsByActor.RemoveAndCopyValue(Key, Bounds))
         {
