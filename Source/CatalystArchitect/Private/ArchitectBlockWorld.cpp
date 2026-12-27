@@ -1,6 +1,7 @@
 #include "ArchitectBlockWorld.h"
 
 #include "ArchitectBuildRegion.h"
+#include "ArchitectRegions.h"
 
 #include "DynamicMesh/DynamicMesh3.h"
 #include "Engine/World.h"
@@ -525,7 +526,7 @@ bool UArchitectBlockWorld::IsOccupied(const AActor& Planet, const FArchitectCell
 {
     const auto* State = Planets.Find(FObjectKey(&Planet));
     const auto* Block = State ? State->Slots.Find({Cell, {}}) : nullptr;
-    return Block && Block->IsValid();
+    return (Block && Block->IsValid()) || (State && State->Stored && State->Stored->Cells.Contains(Cell));
 }
 
 bool UArchitectBlockWorld::HasCourseNeighbor(const AActor& Planet, const FArchitectCircleTarget& Target) const
@@ -570,7 +571,8 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
 
     const auto* State = Planets.Find(PlanetKey);
     const auto* Occupant = State ? State->Slots.Find(Target) : nullptr;
-    if (Occupant && Occupant->IsValid())
+    if ((Occupant && Occupant->IsValid()) || (State && State->Stored && !Target.Circle && !Target.CellGrid
+        && State->Stored->Cells.Contains(Target.Cell)))
     {
         return false;
     }
@@ -1007,6 +1009,31 @@ AActor* UArchitectBlockWorld::ReceivePiece(AActor& Planet, const FTransform& Pla
 
 void UArchitectBlockWorld::RetirePiece(AActor& Planet, const FArchitectBlockTarget& Target, AActor& Block)
 {
+    if (auto* State = Planets.Find(FObjectKey(&Planet)); State && State->Stored && !Target.Circle && !Target.CellGrid)
+    {
+        State->Stored->Remove(Target.Cell);
+    }
+    ReleaseActor(Planet, Target, Block);
+}
+
+bool UArchitectBlockWorld::ActivateCell(AActor& Planet, const FTransform& Frame, const FArchitectCell& Cell,
+    FName Definition, FGuid Id)
+{
+    auto& State = Planets.FindChecked(FObjectKey(&Planet));
+    const FArchitectBlockTarget Target{Cell, {}};
+    if (State.Slots.FindRef(Target).IsValid()) return true;
+    FArchitectBrickMesh Brick;
+    Brick.Center = Cell.Center();
+    BuildCell(Brick, Cell, nullptr);
+    auto* Actor = SpawnPiece(Planet, Frame, Brick, Definition, Id);
+    if (!Actor) return false;
+    State.Slots.Add(Target, Actor);
+    AdmitPiece(State, *Actor, Target, Brick.Bounds);
+    return true;
+}
+
+void UArchitectBlockWorld::ReleaseActor(AActor& Planet, const FArchitectBlockTarget& Target, AActor& Block)
+{
     if (auto* State = Planets.Find(FObjectKey(&Planet)))
     {
         State->Slots.Remove(Target);
@@ -1028,7 +1055,7 @@ void UArchitectBlockWorld::RetirePiece(AActor& Planet, const FArchitectBlockTarg
             });
         }
         State->Placed.RemoveAll([&](const FPresentedBlock& Piece) { return Piece.Native.Get() == Block.GetRootComponent(); });
-        State->NumPresented = FMath::Min(State->NumPresented, State->Placed.Num());
+        State->NumPresented = 0;
         PreparedTarget.Reset();
         PreparedMesh.Reset();
     }
@@ -1044,6 +1071,7 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
         return;
     }
 
+    if (State->Stored) State->Stored->Present(Planet, bChartChanged, ProjectPosition);
     TArray<FVector> Positions, Normals;
     TArray<FProcMeshTangent> Tangents;
     for (int32 Index = bChartChanged ? 0 : State->NumPresented; Index < State->Placed.Num(); ++Index)
@@ -1150,6 +1178,7 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
 void UArchitectBlockWorld::RestoreNativeBlocks(const AActor& Planet)
 {
     auto* State = Planets.Find(FObjectKey(&Planet));
+    if (State && State->Stored) State->Stored->PresentNative(Planet);
     if (!State || State->NumPresented == 0)
     {
         return;

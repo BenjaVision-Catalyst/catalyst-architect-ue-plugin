@@ -1,7 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "ArchitectBlockWorld.h"
 #include "ArchitectBuildRegion.h"
+#include "ArchitectRegions.h"
 
+#include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Actor.h"
@@ -93,8 +95,18 @@ bool FArchitectBlocksTest::RunTest(const FString&)
     int32 VisibleCopies = 0;
     for (TActorIterator<AActor> It(World); It; ++It)
     {
-        if (auto* Copy = FindObject<UProceduralMeshComponent>(*It, TEXT("ArchitectPresentedMesh")); Copy && Copy->IsVisible())
+        if (!Blocks->IsPlacedBlock(*It, *Planet)) continue;
+        const auto* Copy = FindObject<UProceduralMeshComponent>(*It, TEXT("ArchitectPresentedMesh"));
+        const auto* Unit = FindObject<UStaticMeshComponent>(*It, TEXT("ArchitectUnitSurface"));
+        const bool bCopy = Copy && Copy->IsVisible();
+        const bool bUnit = Unit && Unit->IsVisible();
+        TestTrue(TEXT("Exactly one projected representation per piece"), bCopy != bUnit);
+        if (bCopy || bUnit)
         {
+            // Rectangular rough granite uses the registered displaced unit mesh.
+            const USceneComponent* Surface = bCopy ? static_cast<const USceneComponent*>(Copy) : Unit;
+            TestTrue(TEXT("Each visible surface follows the current projection"),
+                Surface->GetComponentLocation().Equals(It->GetActorLocation()+Offset, .5));
             ++VisibleCopies;
         }
     }
@@ -475,6 +487,83 @@ bool FArchitectCircleLayersTest::RunTest(const FString&)
         }
     }
     TestTrue(TEXT("The two upper meshes cover the coarse cap with the same oppositely wound triangles"), bCapMeshesMatch);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectResidencyTest, "Catalyst.Architect.Blocks.RegionalResidency",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectResidencyTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Blocks = World->GetSubsystem<UArchitectBlockWorld>();
+    auto* Planet = World->SpawnActor<AActor>();
+    const FArchitectCell Lower{4,1351,427,1737}, Upper{4,1352,427,1737};
+    const auto Id = FGuid::NewGuid();
+    const FName Type(TEXT("SandstoneBlock"));
+    TestTrue(TEXT("Index accepted piece"), Blocks->TrackCell(*Planet, Lower, Type, Id));
+    TestFalse(TEXT("Reject duplicate ID"), Blocks->TrackCell(*Planet, Upper, Type, Id));
+    TestFalse(TEXT("Reject occupied cell"), Blocks->TrackCell(*Planet, Lower, Type, FGuid::NewGuid()));
+    TestTrue(TEXT("Two stacked pieces"), Blocks->TrackCell(*Planet, Upper, Type, FGuid::NewGuid()));
+    const auto Observe = [&](double Cm)
+    {
+        const FVector Observer = Lower.Center() + FVector(Cm,0,0);
+        TestTrue(TEXT("Update residency"), Blocks->UpdateResidency(*Planet, FTransform::Identity, {&Observer,1}));
+        TestTrue(TEXT("Retain ID and occupancy"), Blocks->PieceAt(*Planet, Lower) == Id && Blocks->IsOccupied(*Planet, Lower));
+    };
+    const auto HasFloor = [&]()
+    {
+        FHitResult Hit;
+        const auto End = Upper.Center();
+        return World->LineTraceSingleByChannel(Hit, End+End.GetSafeNormal()*120., End, ECC_Visibility)
+            && Blocks->IsPlacedBlock(Hit.GetActor(), *Planet);
+    };
+    Observe(50000.);
+    TestFalse(TEXT("Far mesh has no physics"), HasFloor());
+    TestTrue(TEXT("Cull both interior faces"), Blocks->RegionalStats(*Planet).Contains(TEXT("exposed=10 ")));
+    TestFalse(TEXT("Cannot reserve distant cell twice"),
+        Blocks->Reserve(*Planet, FTransform::Identity, Lower, Type, FGuid::NewGuid()));
+    int32 Projected = 0;
+    const auto Project = [&](const FVector& P, FVector& Out)
+        { ++Projected; Out = P + FVector(200,0,0); return true; };
+    Blocks->PresentBlocks(*Planet, true, Project);
+    TestTrue(TEXT("Project region through chart"), Projected > 0);
+    Projected = 0;
+    Blocks->PresentBlocks(*Planet, false, Project);
+    TestEqual(TEXT("Stable chart reuses geometry"), Projected, 0);
+    Observe(4000.);
+    Blocks->PresentBlocks(*Planet, false, Project);
+    TestTrue(TEXT("Middle distance keeps exposed surfaces"), Blocks->RegionalStats(*Planet).Contains(TEXT("mid=2 ")));
+    Observe(0.);
+    Blocks->PresentBlocks(*Planet, false, Project);
+    TestTrue(TEXT("Native floor returns"), HasFloor());
+    Observe(50000.);
+    Blocks->PresentBlocks(*Planet, false, Project);
+    TestFalse(TEXT("Departing retires physics"), HasFloor());
+    Blocks->RestoreNativeBlocks(*Planet);
+    Observe(0.);
+    TestTrue(TEXT("Revisit restores floor"), HasFloor());
+
+    // A coarse roof has four fine neighbours. One fine block hides just
+    // its own quarter. Removing it must expose that same quarter again.
+    FArchitectRegions Split;
+    const FArchitectCell Coarse{4,1365,427,1737}, Fine{4,1366,854,3474};
+    const auto CountFaces = [&]()
+    {
+        int32 Total = 0;
+        for (auto& Pair : Split.Regions)
+        {
+            Split.Build(Pair.Value);
+            Total += Pair.Value.Exposed;
+        }
+        return Total;
+    };
+    TestTrue(TEXT("Index split layer"), Split.Add(Coarse, Type, Id));
+    TestEqual(TEXT("Four exposed roof tiles"), CountFaces(), 9);
+    TestTrue(TEXT("Index finer adjacent layer"), Split.Add(Fine, Type, FGuid::NewGuid()));
+    TestEqual(TEXT("Cull one roof tile and one bottom"), CountFaces(), 13);
+    Split.Remove(Fine);
+    TestEqual(TEXT("Removal restores all roof tiles"), CountFaces(), 9);
     return true;
 }
 #endif

@@ -92,6 +92,7 @@ class UProceduralMeshComponent;
 class AArchitectBuildRegion;
 struct FArchitectPiece;
 struct FArchitectBrickMesh;
+struct FArchitectRegions;
 using FArchitectBrickEdge = TPair<FVector, FVector>;
 
 /** Native collision and presentation for accepted body-fixed construction. */
@@ -121,12 +122,24 @@ public:
     AActor* ReceivePiece(AActor& Planet, const FTransform& PlanetFrame, const FArchitectPiece& Piece);
     void RetirePiece(AActor& Planet, const FArchitectBlockTarget& Target, AActor& Block);
 
+    /** Index accepted, ordinary cells independently of transient rendering and physics. */
+    bool TrackCell(AActor& Planet, const FArchitectCell& Cell, FName Definition, const FGuid& Id);
+    FGuid PieceAt(const AActor& Planet, const FArchitectCell& Cell) const;
+    bool UpdateResidency(AActor& Planet, const FTransform& PlanetFrame, TConstArrayView<FVector> BodyObservers);
+    FString RegionalStats(const AActor& Planet) const;
+    /** Read-only diagnostics for editor verification, including cells without actors. */
+    UFUNCTION(BlueprintCallable, Category="Architect")
+    static TArray<FString> InspectRegions(AActor* Planet);
+
     /** Project render vertices in the active terrain chart. Collision stays in native space. */
     void PresentBlocks(const AActor& Planet, bool bChartChanged,
         TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition);
     void RestoreNativeBlocks(const AActor& Planet);
 
 private:
+    friend struct FArchitectRegions;
+    void ReleaseActor(AActor& Planet, const FArchitectBlockTarget& Target, AActor& Block);
+    bool ActivateCell(AActor& Planet, const FTransform& Frame, const FArchitectCell& Cell, FName Definition, FGuid Id);
     struct FReservation
     {
         FObjectKey Planet;
@@ -145,6 +158,7 @@ private:
     };
     struct FPlanetBlocks
     {
+        TSharedPtr<FArchitectRegions> Stored;
         TArray<FPresentedBlock> Placed;
         int32 NumPresented = 0;
         TMap<FArchitectBlockTarget, TWeakObjectPtr<AActor>> Slots;
