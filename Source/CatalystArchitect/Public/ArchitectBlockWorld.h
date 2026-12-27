@@ -43,6 +43,14 @@ struct CATALYSTARCHITECT_API FArchitectCell
     }
 };
 
+// Render-only consecutive U cells. Never used for stock, hits or collision.
+struct FArchitectSurfaceRun
+{
+    FArchitectCell First;
+    int32 Count;
+    FName Material;
+};
+
 USTRUCT()
 struct CATALYSTARCHITECT_API FArchitectSurveyCellGrid
 {
@@ -143,6 +151,9 @@ public:
     bool UpdateResidency(AActor& Planet, const FTransform& PlanetFrame, TConstArrayView<FVector> BodyObservers);
     /** After authoritative checkout, opt into per-planet asynchronous render pages. */
     void EnableRegionStreaming(AActor& Planet);
+    void SetSurfaceRuns(AActor& Planet, FIntVector Parent, TArray<FArchitectSurfaceRun> Runs);
+    bool UnloadPlacement(AActor& Planet, const FArchitectBlockTarget& Target, FGuid Id);
+    bool SetPlacementOrder(AActor& Planet, const FArchitectBlockTarget& Target, FGuid Id, int32 Order);
     FString RegionalStats(const AActor& Planet) const;
     /** Read-only diagnostics for editor verification, including cells without actors. */
     UFUNCTION(BlueprintCallable, Category="Architect")

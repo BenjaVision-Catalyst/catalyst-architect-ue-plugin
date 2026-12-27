@@ -187,6 +187,7 @@ TUniquePtr<FArchitectPageStream::FResult> LoadPage(FArchitectRegions& Input, con
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(Architect_ReadOrBuildPage);
     auto Result = MakeUnique<FArchitectPageStream::FResult>();
+    Input.ExpandRuns();
     const auto Id = FArchitectPageStream::Signature(Input,Children);
     const FString Path = Directory / (LexToString(Id) + TEXT(".page"));
     auto& Files = IFileManager::Get();

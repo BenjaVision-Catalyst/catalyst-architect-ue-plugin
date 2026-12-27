@@ -882,6 +882,13 @@ bool FArchitectStreamTest::RunTest(const FString&)
             TestEqual(TEXT("Cross-page face hidden"),Page.Exposed,5);
             B.Build(Page);
             TestEqual(TEXT("Cross-page face restored"),Page.Exposed,6);
+            // A distant run from the other page only occludes during meshing.
+            B.Borders.Add(FIntVector(42),MakeShared<TArray<FArchitectSurfaceRun>>(
+                TArray<FArchitectSurfaceRun>{{Right,1,Type}}));
+            B.ExpandRuns();
+            B.Build(Page);
+            TestEqual(TEXT("Render-only neighbour hides seam"), Page.Exposed,5);
+            TestFalse(TEXT("No gameplay ID for distant neighbour"), B.Cells.FindChecked(Right).Id.IsValid());
             break;
         }
         Border.Remove(Left);
@@ -908,6 +915,23 @@ bool FArchitectStreamTest::RunTest(const FString&)
     if (Border.Batches.Num() != 1) return false;
     TestEqual(TEXT("Replacement visible"),Border.Batches.CreateConstIterator().Value().Sections[0].Material,
         FName(TEXT("GraniteBlock")));
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Blocks = World->GetSubsystem<UArchitectBlockWorld>();
+    auto* Planet = World->SpawnActor<AActor>();
+    const FArchitectBlockTarget Target{Left,{}};
+    const auto PlacementId = FGuid::NewGuid();
+    const auto Key = Parent(Border.Cells.FindChecked(Left).Key);
+    Blocks->SetSurfaceRuns(*Planet,Key,{{Left,1,Type}});
+    TestFalse(TEXT("Horizon never claims a gameplay ID"),Blocks->PieceAt(*Planet,Left).IsValid());
+    Blocks->SetSurfaceRuns(*Planet,Key,{});
+    TestTrue(TEXT("Promote real placement"),Blocks->TrackPlacement(*Planet,FTransform::Identity,Target,Type,PlacementId));
+    TestTrue(TEXT("Restore Fabric order"),Blocks->SetPlacementOrder(*Planet,Target,PlacementId,95));
+    TestFalse(TEXT("Reject stale retirement"),Blocks->UnloadPlacement(*Planet,Target,FGuid::NewGuid()));
+    TestTrue(TEXT("Evict distant gameplay record"),Blocks->UnloadPlacement(*Planet,Target,PlacementId));
+    TestFalse(TEXT("No stale address"),Blocks->IsOccupied(*Planet,Left));
+    TestTrue(TEXT("Rejoin with original identity"),Blocks->TrackPlacement(*Planet,FTransform::Identity,Target,Type,PlacementId));
+    TestEqual(TEXT("Exact identity"),Blocks->PieceAt(*Planet,Left),PlacementId);
     return true;
 }
 #endif

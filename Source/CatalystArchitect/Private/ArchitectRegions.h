@@ -37,6 +37,7 @@ struct FArchitectRegions
     };
     struct FRegion
     {
+        TSharedPtr<const TArray<FArchitectSurfaceRun>> Runs;
         TArray<FArchitectCell> Members;
         TArray<FVector> Centers;
         TArray<FShape> Shapes;
@@ -75,6 +76,9 @@ struct FArchitectRegions
     TMap<FArchitectCell, FRecord> Cells;
     TMap<FGuid, FArchitectCell> Addresses;
     TMap<FIntVector, FRegion> Regions;
+    // An immutable worker snapshot can read the adjacent run lists at seams.
+    TMap<FIntVector,TSharedPtr<const TArray<FArchitectSurfaceRun>>> Borders;
+    void ExpandRuns();
     TMap<FIntVector, FBatch> Batches;
     TSharedPtr<struct FArchitectPageStream> Stream;
     FTransform RelativeFrame = FTransform::Identity;

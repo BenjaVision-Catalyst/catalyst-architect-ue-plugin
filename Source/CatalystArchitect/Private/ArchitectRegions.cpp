@@ -165,6 +165,14 @@ void RefitBounds(FArchitectRegions::FRegion& Region)
     Region.Bounds = FBox(ForceInit);
     for (const auto& Member : Region.Members) Region.Bounds += Member.Center();
     for (const auto& Shape : Region.Shapes) Region.Bounds += Shape.Bounds;
+    if (Region.Runs)
+        for (const auto& Run : *Region.Runs)
+        {
+            Region.Bounds += Run.First.Center();
+            auto Last = Run.First;
+            Last.U += Run.Count-1;
+            Region.Bounds += Last.Center();
+        }
     Region.bDirty = true;
 }
 }
@@ -185,7 +193,7 @@ void FArchitectRegions::RemoveShape(const FArchitectBlockTarget& Target, AActor&
     const auto Key = RegionKey(Target.Center());
     auto& Region = Regions.FindChecked(Key);
     Region.Shapes.RemoveAll([&](const FShape& Shape) { return Shape.Native.Get() == Actor.GetRootComponent(); });
-    if (Region.Shapes.IsEmpty() && Region.Members.IsEmpty()) Regions.Remove(Key);
+    if (Region.Shapes.IsEmpty() && Region.Members.IsEmpty() && !Region.Runs) Regions.Remove(Key);
     else RefitBounds(Region);
     if (auto* Batch = Batches.Find(BatchKey(Key))) Batch->bDirty = true;
     bChanged = true;
@@ -221,7 +229,7 @@ void FArchitectRegions::Remove(const FCell& Cell)
     const int32 Member = Region.Members.Find(Cell);
     Region.Members.RemoveAtSwap(Member);
     Region.Centers.RemoveAtSwap(Member);
-    if (Region.Members.IsEmpty() && Region.Shapes.IsEmpty())
+    if (Region.Members.IsEmpty() && Region.Shapes.IsEmpty() && !Region.Runs)
     {
         if (auto* Batch = Batches.Find(BatchKey(Record.Key))) Batch->bDirty = true;
         Regions.Remove(Record.Key);
@@ -369,12 +377,39 @@ void UArchitectBlockWorld::EnableRegionStreaming(AActor& Planet)
 
 bool FArchitectRegions::Snapshot(const TArray<FIntVector>& Children, EDetail Detail, FArchitectRegions& Out) const
 {
+    const auto Parent = BatchKey(Children[0]);
+    for (int32 X=-1; X<=1; ++X)
+        for (int32 Y=-1; Y<=1; ++Y)
+            for (int32 Z=-1; Z<=1; ++Z)
+            {
+                if (!X && !Y && !Z) continue;
+                const auto K = (Parent + FIntVector(X,Y,Z))*4;
+                if (const auto* R = Regions.Find(K); R && R->Runs) Out.Borders.Add(K,R->Runs);
+            }
     for (const auto& Key : Children)
     {
         const FRegion& Source = Regions.FindChecked(Key);
         auto& Copy = Out.Regions.Add(Key);
         Copy.Detail = Detail;
+        Copy.Runs = Source.Runs;
         Copy.Members = Source.Members;
+        if (Source.Runs)
+            for (const auto& Run : *Source.Runs)
+            {
+                auto C = Run.First;
+                for (int32 I=0; I<Run.Count; ++I, ++C.U)
+                    for (int32 Side=0; Side<6; ++Side)
+                    {
+                        const int32 N = Side == 1 ? SplitCount(C) : 1;
+                        for (int32 X=0; X<N; ++X)
+                            for (int32 Y=0; Y<N; ++Y)
+                            {
+                                const auto Other = Neighbour(C,Side,X,Y);
+                                if (const auto* R = Cells.Find(Other); R && BatchKey(R->Key)!=Parent)
+                                    Out.Cells.Add(Other,*R);
+                            }
+                    }
+            }
         for (const auto& Cell : Copy.Members)
         {
             Out.Cells.Add(Cell, Cells.FindChecked(Cell));
@@ -403,6 +438,98 @@ bool FArchitectRegions::Snapshot(const TArray<FIntVector>& Children, EDetail Det
             S.Snapshot = MakeShared<FProcMeshSection>(*Section);
         }
     }
+    return true;
+}
+
+void FArchitectRegions::ExpandRuns()
+{
+    // Worker-private occupancy lives only for a single mesh build or cache lookup.
+    TSet<FCell> Wanted;
+    for (auto& Pair : Regions)
+    {
+        auto& R = Pair.Value;
+        if (R.Runs)
+            for (const auto& Run : *R.Runs)
+            {
+                auto C = Run.First;
+                for (int32 I=0; I<Run.Count; ++I, ++C.U)
+                {
+                    if (Cells.Contains(C)) continue;
+                    R.Members.Add(C);
+                    Cells.Add(C,FRecord{FGuid(),Run.Material,Pair.Key});
+                }
+            }
+        if (Borders.IsEmpty()) continue;
+        for (const auto& C : R.Members)
+            for (int32 Side=0; Side<6; ++Side)
+            {
+                const int32 N = Side == 1 ? SplitCount(C) : 1;
+                for (int32 X=0; X<N; ++X)
+                    for (int32 Y=0; Y<N; ++Y)
+                    {
+                        const auto Other = Neighbour(C,Side,X,Y);
+                        if (!Cells.Contains(Other)) Wanted.Add(Other);
+                    }
+            }
+    }
+    for (const auto& Border : Borders)
+        for (const auto& Run : *Border.Value)
+        {
+            auto C = Run.First;
+            for (int32 I=0; I<Run.Count; ++I, ++C.U)
+                if (Wanted.Contains(C)) Cells.Add(C,FRecord{FGuid(),Run.Material,Border.Key});
+        }
+    Borders.Empty();
+}
+
+void UArchitectBlockWorld::SetSurfaceRuns(AActor& Planet, FIntVector Parent, TArray<FArchitectSurfaceRun> Runs)
+{
+    EnableRegionStreaming(Planet);
+    auto& Data = *Planets.FindChecked(FObjectKey(&Planet)).Stored;
+    const auto Key = Parent*4;
+    auto& R = Data.Regions.FindOrAdd(Key);
+    R.Runs.Reset();
+    if (!Runs.IsEmpty()) R.Runs = MakeShared<TArray<FArchitectSurfaceRun>>(MoveTemp(Runs));
+    if (!R.Runs && R.Members.IsEmpty() && R.Shapes.IsEmpty()) Data.Regions.Remove(Key);
+    else
+    {
+        RefitBounds(R);
+        R.bResidencyDirty = true;
+    }
+    Data.bChanged = true;
+    // Both sides of a changed seam must reconstruct face occupancy.
+    for (auto& Pair : Data.Regions)
+    {
+        const auto Delta = BatchKey(Pair.Key) - Parent;
+        if (Delta.GetAbsMax() <= 1) Pair.Value.bDirty = true;
+    }
+}
+
+bool UArchitectBlockWorld::UnloadPlacement(AActor& Planet, const FArchitectBlockTarget& Target, FGuid Id)
+{
+    auto* State = Planets.Find(FObjectKey(&Planet));
+    if (!State || !State->Stored) return false;
+    const auto* Accepted = State->Accepted.Find(Target);
+    if (!Accepted || Accepted->Id != Id) return false;
+    if (auto* Actor = State->Slots.FindRef(Target).Get()) RetirePiece(Planet,Target,*Actor);
+    else
+    {
+        if (Target.GridId().IsValid()) return false;
+        State->Accepted.Remove(Target);
+        State->Stored->Remove(Target.Cell);
+    }
+    PreparedTarget.Reset();
+    PreparedMesh.Reset();
+    return true;
+}
+
+bool UArchitectBlockWorld::SetPlacementOrder(AActor& Planet, const FArchitectBlockTarget& Target, FGuid Id, int32 Order)
+{
+    auto* State = Planets.Find(FObjectKey(&Planet));
+    auto* Accepted = State ? State->Accepted.Find(Target) : nullptr;
+    if (!Accepted || Accepted->Id != Id || Order < 0 || Order == MAX_int32) return false;
+    Accepted->Order = Order;
+    State->NextOrder = FMath::Max(State->NextOrder, Order+1);
     return true;
 }
 
