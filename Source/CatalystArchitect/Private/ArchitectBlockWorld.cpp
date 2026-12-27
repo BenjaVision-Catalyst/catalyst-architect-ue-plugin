@@ -779,6 +779,20 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
         State.Stored->AddShape(Target, Definition, *Actor, State.BoundsByActor.FindChecked(FObjectKey(Actor)));
     }
     else if (!TrackCell(Planet, Target.Cell, Definition, Id)) return false;
+    // A confirmed reservation can already have a presentation. Once indexed,
+    // only the region draws it. Keep the actor and native geometry for fitting.
+    if (Actor)
+    {
+        State.Placed.RemoveAllSwap([&](const FPresentedBlock& Block)
+        {
+            if (Block.Native.Get() != Actor->GetRootComponent()) return false;
+            Actor->GetRootComponent()->SetVisibility(false);
+            if (auto* Unit = Block.Unit.Get()) Unit->SetVisibility(false);
+            if (auto* Visual = Block.Visual.Get()) Visual->SetVisibility(false);
+            return true;
+        }, EAllowShrinking::No);
+        State.NumPresented = 0;
+    }
     State.Accepted.Add(Target, FPlanetBlocks::FAccepted{Id, State.NextOrder++});
     PreparedTarget.Reset();
     PreparedMesh.Reset();
@@ -1122,7 +1136,7 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
 }
 
 AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& PlanetFrame,
-    const FArchitectBrickMesh& Brick, FName Definition, const FGuid& PieceId) const
+    const FArchitectBrickMesh& Brick, FName Definition, const FGuid& PieceId, bool bCollisionOnly) const
 {
     auto* Material = SurfaceMaterial(Definition);
     if (!Material)
@@ -1172,7 +1186,7 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     Mesh->RegisterComponent();
     Brick.Write(*Mesh);
     Mesh->SetMaterial(0, Material);
-    if (!Brick.bFitted && GetWorld()->GetNetMode() != NM_DedicatedServer)
+    if (!bCollisionOnly && !Brick.bFitted && GetWorld()->GetNetMode() != NM_DedicatedServer)
     {
         FTransform UnitTransform;
         if (auto* Asset = UnitMesh(Definition); Asset && FitUnit(Brick.Vertices, UnitTransform))
@@ -1197,7 +1211,7 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
 }
 
 void UArchitectBlockWorld::AdmitPiece(FPlanetBlocks& State, AActor& Block, const FArchitectBlockTarget& Target,
-    const FBox& Bounds)
+    const FBox& Bounds, bool bCollisionOnly)
 {
     Block.Tags.Add(TEXT("CatalystArchitectBlock"));
     State.ActorTargets.Add(FObjectKey(&Block), Target);
@@ -1219,10 +1233,13 @@ void UArchitectBlockWorld::AdmitPiece(FPlanetBlocks& State, AActor& Block, const
     }
     auto* Mesh = CastChecked<UProceduralMeshComponent>(Block.GetRootComponent());
     Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-    auto* Unit = Block.FindComponentByClass<UStaticMeshComponent>();
-    Mesh->SetVisibility(!Unit && GetWorld()->GetNetMode() != NM_DedicatedServer);
-    if (Unit) Unit->SetVisibility(true);
-    State.Placed.Add({Mesh, nullptr, Unit, Unit ? Unit->GetRelativeTransform() : FTransform::Identity});
+    if (!bCollisionOnly)
+    {
+        auto* Unit = Block.FindComponentByClass<UStaticMeshComponent>();
+        Mesh->SetVisibility(!Unit && GetWorld()->GetNetMode() != NM_DedicatedServer);
+        if (Unit) Unit->SetVisibility(true);
+        State.Placed.Add({Mesh, nullptr, Unit, Unit ? Unit->GetRelativeTransform() : FTransform::Identity});
+    }
     State.BoundsByActor.Add(FObjectKey(&Block), Bounds);
     VisitBuckets(Bounds, [&](const FIntVector& Key) { State.Nearby.FindOrAdd(Key).Add(&Block); });
     PreparedTarget.Reset();
@@ -1362,10 +1379,10 @@ bool UArchitectBlockWorld::ActivateCell(AActor& Planet, const FTransform& Frame,
     FArchitectBrickMesh Brick;
     Brick.Center = Cell.Center();
     BuildCell(Brick, Cell, nullptr);
-    auto* Actor = SpawnPiece(Planet, Frame, Brick, Definition, Id);
+    auto* Actor = SpawnPiece(Planet, Frame, Brick, Definition, Id, true);
     if (!Actor) return false;
     State.Slots.Add(Target, Actor);
-    AdmitPiece(State, *Actor, Target, Brick.Bounds);
+    AdmitPiece(State, *Actor, Target, Brick.Bounds, true);
     return true;
 }
 
@@ -1401,7 +1418,7 @@ void UArchitectBlockWorld::ReleaseActor(AActor& Planet, const FArchitectBlockTar
 }
 
 void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChanged,
-    TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition)
+    TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition, bool bParallelProjection)
 {
     auto* State = Planets.Find(FObjectKey(&Planet));
     if (!State)
@@ -1409,7 +1426,7 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
         return;
     }
 
-    if (State->Stored) State->Stored->Present(Planet, bChartChanged, ProjectPosition);
+    if (State->Stored) State->Stored->Present(Planet, bChartChanged, ProjectPosition, bParallelProjection);
     TArray<FVector> Positions, Normals;
     TArray<FProcMeshTangent> Tangents;
     for (int32 Index = bChartChanged ? 0 : State->NumPresented; Index < State->Placed.Num(); ++Index)
@@ -1421,13 +1438,6 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
             continue;
         }
         const FProcMeshSection& Section = *Native->GetProcMeshSection(0);
-        if (State->Stored && State->Stored->BatchedMeshes.Contains(FObjectKey(Native)))
-        {
-            Native->SetVisibility(false);
-            if (auto* Unit = Block.Unit.Get()) Unit->SetVisibility(false);
-            if (auto* Visual = Block.Visual.Get()) Visual->SetVisibility(false);
-            continue;
-        }
         const FTransform& NativeTransform = Native->GetComponentTransform();
         FVector Pivot;
         bool bInChart = ProjectPosition(NativeTransform.GetLocation(), Pivot);
@@ -1554,7 +1564,6 @@ void UArchitectBlockWorld::RestoreNativeBlocks(const AActor& Planet)
         }
         if (auto* Native = Block.Native.Get())
         {
-            if (State->Stored && State->Stored->BatchedMeshes.Contains(FObjectKey(Native))) continue;
             if (auto* Unit = Block.Unit.Get())
             {
                 Unit->SetRelativeTransform(Block.NativeUnit);

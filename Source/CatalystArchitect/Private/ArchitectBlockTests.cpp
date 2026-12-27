@@ -403,7 +403,30 @@ bool FArchitectSphereSurfaceTest::RunTest(const FString&)
             for (int32 V = 0; V < 2; ++V)
                 if (!TestTrue(TEXT("Every shell address is independently available"), Place({Face, 1, U, V}))) return false;
 
-    Blocks->PresentBlocks(*Planet, true, [](const FVector& P, FVector& Q) { Q = P + FVector(0., 0., 20.); return true; });
+    if (!Blocks->UpdateResidency(*Planet, FTransform::Identity, {&Origin,1})) return false;
+    const FVector Delta(0., 0., 20.);
+    Blocks->PresentBlocks(*Planet, true, [&](const FVector& P, FVector& Q) { Q = P + Delta; return true; }, true);
+    // Match the full projected triangle stream across material/region boundaries.
+    TMap<FVector, TArray<FVector>> Corners;
+    int32 DisplayCount = 0, NativeCount = 0;
+    TInlineComponentArray<UProceduralMeshComponent*> Surfaces(Planet);
+    for (auto* Surface : Surfaces)
+    {
+        if (!Surface->ComponentHasTag(TEXT("ArchitectRegion"))) continue;
+        TestTrue(TEXT("Only batches render the sphere"), Surface->IsVisible()
+            && Surface->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+        for (int32 Section = 0; Section < Surface->GetNumSections(); ++Section)
+        {
+            const auto& Display = *Surface->GetProcMeshSection(Section);
+            for (uint32 Index : Display.ProcIndexBuffer)
+            {
+                const auto& Vertex = Display.ProcVertexBuffer[Index];
+                const FVector P = Surface->GetComponentTransform().TransformPosition(Vertex.Position);
+                Corners.FindOrAdd((P - Delta - Origin).GridSnap(.001)).Add(Vertex.Normal);
+                ++DisplayCount;
+            }
+        }
+    }
     TSet<FGuid> Ids;
     TMap<FIntVector, int32> Inner;
     double Error = 0.;
@@ -414,13 +437,20 @@ bool FArchitectSphereSurfaceTest::RunTest(const FString&)
         if (!Target) continue;
         Ids.Add(Blocks->IdentityOf(*Planet, *It));
         auto* Native = CastChecked<UProceduralMeshComponent>(It->GetRootComponent());
-        auto* Visual = FindObject<UProceduralMeshComponent>(*It, TEXT("ArchitectPresentedMesh"));
-        if (!TestNotNull(TEXT("Projected skin exists"), Visual)) return false;
         const auto& S = *Native->GetProcMeshSection(0);
-        const auto& Display = *Visual->GetProcMeshSection(0);
-        if (!TestTrue(TEXT("Collision and presentation share topology"), S.bEnableCollision && !Display.bEnableCollision
-            && S.ProcIndexBuffer == Display.ProcIndexBuffer)) return false;
+        if (!TestTrue(TEXT("Native sphere supplies only collision"), !Native->IsVisible() && S.bEnableCollision))
+            return false;
         const FVector Offset = It->GetActorLocation() - Origin;
+        for (uint32 K : S.ProcIndexBuffer)
+        {
+            const auto& Vertex = S.ProcVertexBuffer[K];
+            auto* Found = Corners.Find((Offset + Vertex.Position).GridSnap(.001));
+            if (!Found) { AddError(TEXT("Missing projected vertex")); return false; }
+            const int32 Index = Found->IndexOfByPredicate([&](const FVector& N) { return N.Equals(Vertex.Normal,.0001); });
+            if (Index == INDEX_NONE) { AddError(TEXT("Projected normal mismatch")); return false; }
+            Found->RemoveAtSwap(Index);
+            ++NativeCount;
+        }
         for (int32 I = 0; I < S.ProcIndexBuffer.Num(); I += 3)
         {
             const auto At = [&](int32 J) { return Offset + S.ProcVertexBuffer[S.ProcIndexBuffer[I + J]].Position; };
@@ -442,13 +472,13 @@ bool FArchitectSphereSurfaceTest::RunTest(const FString&)
                 const auto K = S.ProcIndexBuffer[I + J];
                 const FVector Expected = At(J).GetSafeNormal() * (bInside ? -1. : 1.);
                 Alignment = FMath::Min(Alignment, Expected | S.ProcVertexBuffer[K].Normal);
-                Alignment = FMath::Min(Alignment, Expected | Display.ProcVertexBuffer[K].Normal);
             }
         }
     }
     TestTrue(TEXT("All pieces retain their own identity"), Ids.Num() == 25 && !Ids.Contains(FGuid()));
     TestTrue(TEXT("The entire triangle stays within 3 mm"), Error > 0. && Error <= .3001);
-    TestTrue(TEXT("Native and projected normals are radial"), Alignment > .99999);
+    TestEqual(TEXT("All projected corners match the native skin"), DisplayCount, NativeCount);
+    TestTrue(TEXT("Native normals are radial"), Alignment > .99999);
     TestTrue(TEXT("Core and shell meet"), !Inner.IsEmpty());
     for (const auto& Pair : Inner)
         if (!TestEqual(TEXT("Every internal triangle has an opposite"), Pair.Value, 0)) return false;
@@ -639,7 +669,8 @@ bool FArchitectDistanceTest::RunTest(const FString&)
         Native->GetProcMeshSection(0)->ProcIndexBuffer.Num() == 3*Full
         && Blocks->IdentityOf(*Planet, Block) == First && !Blocks->Prepare(*Planet,FTransform::Identity,A));
     Observe(0.);
-    TestTrue(TEXT("No duplicate batches after returning"), Count() == 0 && Hit() == Block);
+    TestTrue(TEXT("Return restores the full batched skin and exact collider"),
+        Count() == 2*Full && Hit() == Block && !Native->IsVisible());
     // The closest observer owns the detail decision, independent of order.
     const FVector Both[] = {Origin + FVector(500000.,0,0), Origin};
     TestTrue(TEXT("A second local player retains physical contact"),
@@ -649,6 +680,47 @@ bool FArchitectDistanceTest::RunTest(const FString&)
     Blocks->RetirePiece(*Planet, A, *Block);
     Observe(500000.);
     TestTrue(TEXT("Retirement removes only one member"), Count() > 0 && Count() < Far);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectProjectionTest, "Catalyst.Architect.Blocks.RegionalProjection",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectProjectionTest::RunTest(const FString&)
+{
+    FArchitectRegions::FBatch R;
+    R.Positions = {{0,0,0},{200,0,0},{0,200,0},{10,10,0}};
+    const auto Identity = [](const FVector& P, FVector& Q) { Q = P; return true; };
+    R.ProjectVertices(FTransform::Identity, Identity, true, true);
+    TestTrue(TEXT("Initial upload"), R.bUpload);
+    const FTransform Motion(FQuat(FVector::UpVector, .3), FVector(300,400,500));
+    double Warp = 0.;
+    const auto Chart = [&](const FVector& P, FVector& Q)
+    {
+        Q = Motion.TransformPosition(P);
+        if (P.X == 10.) Q.Z += Warp;
+        return true;
+    };
+    R.ProjectVertices(FTransform::Identity, Chart, false, true);
+    TestTrue(TEXT("Rigid motion changes only the component transform"), !R.bUpload && R.Pose.Equals(Motion));
+    for (int32 I = 1; I <= 10; ++I)
+    {
+        Warp = I*.01;
+        R.ProjectVertices(FTransform::Identity, Chart, false, true);
+        for (int32 J = 0; J < R.Positions.Num(); ++J)
+        {
+            FVector Expected;
+            Chart(R.Positions[J], Expected);
+            TestTrue(TEXT("Repeated small changes stay bounded"),
+                FVector::Dist(Expected, R.Pose.TransformPosition(R.Uploaded[J])) <= .05001);
+        }
+    }
+    Warp = 5.;
+    R.ProjectVertices(FTransform::Identity, Chart, false, true);
+    TestTrue(TEXT("One displaced interior vertex forces a fresh upload"), R.bUpload);
+    R.ProjectVertices(FTransform::Identity, [](const FVector& P, FVector& Q)
+        { Q = P + FVector(1,2,3); return P.X != 10.; }, false, true);
+    TestTrue(TEXT("Chart edge resets the entire batch"), R.bUpload && R.Uploaded == R.Positions);
     return true;
 }
 
@@ -697,9 +769,20 @@ bool FArchitectResidencyTest::RunTest(const FString&)
     Observe(4000.);
     Blocks->PresentBlocks(*Planet, false, Project);
     TestTrue(TEXT("Middle distance keeps exposed surfaces"), Blocks->RegionalStats(*Planet).Contains(TEXT("mid=2 ")));
+    Projected = 0;
     Observe(0.);
     Blocks->PresentBlocks(*Planet, false, Project);
+    TestEqual(TEXT("Collision activation reuses the surface"), Projected, 0);
+    TestTrue(TEXT("Near cells stay batched"), Blocks->RegionalStats(*Planet).Contains(TEXT("exposed=10 ")));
     TestTrue(TEXT("Native floor returns"), HasFloor());
+    Observe(1700.);
+    TestTrue(TEXT("Retain collision in the hysteresis band"), HasFloor());
+    Observe(2100.);
+    TestFalse(TEXT("Retire collision outside the band"), HasFloor());
+    Observe(1700.);
+    TestFalse(TEXT("Do not recreate collision early"), HasFloor());
+    Blocks->PresentBlocks(*Planet, false, Project);
+    TestEqual(TEXT("Collision exits without a reproject"), Projected, 0);
     Observe(50000.);
     Blocks->PresentBlocks(*Planet, false, Project);
     TestFalse(TEXT("Departing retires physics"), HasFloor());

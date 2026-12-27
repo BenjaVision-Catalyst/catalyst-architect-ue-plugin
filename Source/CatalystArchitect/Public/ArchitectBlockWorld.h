@@ -138,9 +138,9 @@ public:
     UFUNCTION(BlueprintCallable, Category="Architect")
     static TArray<FString> InspectRegions(AActor* Planet);
 
-    /** Project render vertices in the active terrain chart. Collision stays in native space. */
+    /** Only opt into parallel projection for an immutable, thread-safe chart. */
     void PresentBlocks(const AActor& Planet, bool bChartChanged,
-        TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition);
+        TFunctionRef<bool(const FVector&, FVector&)> ProjectPosition, bool bParallelProjection = false);
     void RestoreNativeBlocks(const AActor& Planet);
 
 private:
@@ -185,8 +185,9 @@ private:
     };
 
     AActor* SpawnPiece(AActor& Planet, const FTransform& PlanetFrame, const FArchitectBrickMesh& Brick,
-        FName Definition, const FGuid& PieceId) const;
-    void AdmitPiece(FPlanetBlocks& State, AActor& Block, const FArchitectBlockTarget& Target, const FBox& Bounds);
+        FName Definition, const FGuid& PieceId, bool bCollisionOnly = false) const;
+    void AdmitPiece(FPlanetBlocks& State, AActor& Block, const FArchitectBlockTarget& Target,
+        const FBox& Bounds, bool bCollisionOnly = false);
     void PublishPiece(FPlanetBlocks& State, AActor& Planet, const FReservation& Reservation);
 
     TMap<FObjectKey, FPlanetBlocks> Planets;

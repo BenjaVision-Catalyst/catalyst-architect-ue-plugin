@@ -13,7 +13,7 @@ struct FArchitectRegions
         FName Material;
         FIntVector Key;
     };
-    enum class EDetail : uint8 { Individual, Surface, Distant };
+    enum class EDetail : uint8 { Full, Surface, Distant };
     struct FShape
     {
         TWeakObjectPtr<UProceduralMeshComponent> Native;
@@ -51,6 +51,15 @@ struct FArchitectRegions
         TArray<FSection> Sections;
         TArray<FVector> Positions;
         TArray<FVector> Projected;
+        // Local vertices from the last upload, never from a previous approximation.
+        TArray<FVector> Uploaded;
+        FIntVector Basis = FIntVector(-1);
+        bool bInChart = false;
+        bool bDistant = false;
+        bool bUpload = false;
+        FTransform Pose = FTransform::Identity;
+        void ProjectVertices(const FTransform& Frame, TFunctionRef<bool(const FVector&, FVector&)> Project,
+            bool bRebuild, bool bAllowReuse);
         TWeakObjectPtr<UProceduralMeshComponent> Mesh;
         int32 Exposed = 0, Quads = 0;
     };
@@ -59,7 +68,6 @@ struct FArchitectRegions
     TMap<FGuid, FArchitectCell> Addresses;
     TMap<FIntVector, FRegion> Regions;
     TMap<FIntVector, FBatch> Batches;
-    TSet<FObjectKey> BatchedMeshes;
     FTransform RelativeFrame = FTransform::Identity;
     bool bChart = false;
     bool bChanged = false;
@@ -70,7 +78,8 @@ struct FArchitectRegions
     void AddShape(const FArchitectBlockTarget& Target, FName Material, AActor& Actor, const FBox& Bounds);
     void RemoveShape(const FArchitectBlockTarget& Target, AActor& Actor);
     void Build(FBatch& Batch);
-    void Present(const AActor& Planet, bool bChartChanged, TFunctionRef<bool(const FVector&, FVector&)> Project);
+    void Present(const AActor& Planet, bool bChartChanged, TFunctionRef<bool(const FVector&, FVector&)> Project,
+        bool bParallelProjection = false);
     void PresentNative(const AActor& Planet);
     FString Stats() const;
 };
