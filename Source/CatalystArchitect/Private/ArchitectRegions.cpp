@@ -1,5 +1,7 @@
 #include "ArchitectRegions.h"
 
+#include "Components/StaticMeshComponent.h"
+#include "DynamicMesh/DynamicMesh3.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Materials/MaterialInterface.h"
@@ -51,6 +53,139 @@ FIntVector RegionKey(FVector Point)
     return FIntVector(FMath::FloorToInt(Point.X / RegionCm), FMath::FloorToInt(Point.Y / RegionCm),
         FMath::FloorToInt(Point.Z / RegionCm));
 }
+
+// Keep the 8 m residency grid independent of the coarser render grid.
+FIntVector BatchKey(const FIntVector& Key)
+{
+    return FIntVector(FMath::FloorToInt(Key.X / 4.), FMath::FloorToInt(Key.Y / 4.), FMath::FloorToInt(Key.Z / 4.));
+}
+
+// Decimate the accepted skin only. A fitted face, a brick wall or an open
+// patch boundary pins its vertices, including across material and batch seams.
+// Every survivor is an original sample. The collision mesh is never mutated.
+void SphereIndices(const FProcMeshSection& Source, const FVector& Origin, FArchitectRegions::EDetail Detail,
+    TArray<int32>& Result)
+{
+    using namespace UE::Geometry;
+    FDynamicMesh3 Skin;
+    TMap<FVector, int32> Points;
+    TArray<int32> Samples;
+    TSet<FVector> Cuts;
+    TArray<int32> Flat;
+    const auto& V = Source.ProcVertexBuffer;
+    const auto& Indices = Source.ProcIndexBuffer;
+    const auto Weld = [&](int32 Sample)
+    {
+        const FVector P = V[Sample].Position;
+        if (const auto* Found = Points.Find(P)) return *Found;
+        const int32 Id = Skin.AppendVertex(P);
+        Points.Add(P, Id);
+        Samples.Add(Sample);
+        return Id;
+    };
+    for (int32 I = 0; I < Indices.Num(); I += 3)
+    {
+        const int32 A = Indices[I], B = Indices[I+1], C = Indices[I+2];
+        if (V[A].Normal == V[B].Normal && V[A].Normal == V[C].Normal)
+        {
+            for (int32 K : {A,B,C})
+            {
+                Flat.Add(K);
+                Cuts.Add(V[K].Position);
+            }
+        }
+        else
+        {
+            const int32 I0 = Weld(A), I1 = Weld(B), I2 = Weld(C);
+            if (Skin.AppendTriangle(I0, I1, I2) < 0)
+            {
+                // A non-manifold patch can still be presented exactly.
+                for (uint32 K : Indices) Result.Add(K);
+                return;
+            }
+        }
+    }
+    const double ErrorCm = Detail == FArchitectRegions::EDetail::Distant ? 5. : 1.2;
+    const auto CanReplace = [&](int32 Remove, int32 Keep)
+    {
+        const FVector P = Skin.GetVertex(Keep);
+        // Cut vertices may already lie just inside the analytical metre shell.
+        const double MinRadius = FMath::RoundToDouble((P - Origin).Length() / 100.) * 100. - ErrorCm;
+        for (int32 T : Skin.VtxTrianglesItr(Remove))
+        {
+            const auto Tri = Skin.GetTriangle(T);
+            if (Tri.A == Keep || Tri.B == Keep || Tri.C == Keep) continue;
+            const FVector A = Tri.A == Remove ? P : Skin.GetVertex(Tri.A);
+            const FVector B = Tri.B == Remove ? P : Skin.GetVertex(Tri.B);
+            const FVector C = Tri.C == Remove ? P : Skin.GetVertex(Tri.C);
+            // Match the left-handed winding used by FDynamicMesh3::GetTriNormal.
+            const auto N = ((C - A) ^ (B - A)).GetSafeNormal();
+            if ((Skin.GetTriNormal(T) | N) < .9) return false;
+            const auto Near = FMath::ClosestPointOnTriangleToPoint(Origin, A, B, C);
+            if (FVector::DistSquared(Near, Origin) < MinRadius * MinRadius) return false;
+        }
+        return true;
+    };
+    for (int32 Remove = 0; Remove < Skin.MaxVertexID(); ++Remove)
+    {
+        if (!Skin.IsVertex(Remove) || Skin.IsBoundaryVertex(Remove)) continue;
+        const auto P = Skin.GetVertex(Remove);
+        if (Cuts.Contains(P)) continue;
+        int32 Keep = INDEX_NONE;
+        double Best = TNumericLimits<double>::Max();
+        for (const int32 Other : Skin.VtxVerticesItr(Remove))
+        {
+            const double D = FVector::DistSquared(P, Skin.GetVertex(Other));
+            if (D < Best && CanReplace(Remove, Other))
+            {
+                Keep = Other;
+                Best = D;
+            }
+        }
+        if (Keep != INDEX_NONE)
+        {
+            FDynamicMesh3::FEdgeCollapseInfo Info;
+            Skin.CollapseEdge(Keep, Remove, Info);
+        }
+    }
+    Result = MoveTemp(Flat);
+    for (int32 T : Skin.TriangleIndicesItr())
+    {
+        const auto Tri = Skin.GetTriangle(T);
+        for (int32 Id : {Tri.A, Tri.B, Tri.C}) Result.Add(Samples[Id]);
+    }
+}
+
+void RefitBounds(FArchitectRegions::FRegion& Region)
+{
+    Region.Bounds = FBox(ForceInit);
+    for (const auto& Member : Region.Members) Region.Bounds += Member.Center();
+    for (const auto& Shape : Region.Shapes) Region.Bounds += Shape.Bounds;
+    Region.bDirty = true;
+}
+}
+
+void FArchitectRegions::AddShape(const FArchitectBlockTarget& Target, FName Material, AActor& Actor, const FBox& Bounds)
+{
+    const FVector Center = Target.Center();
+    auto& Region = Regions.FindOrAdd(RegionKey(Center));
+    FShape Shape{CastChecked<UProceduralMeshComponent>(Actor.GetRootComponent()), Material, Bounds, Center, {}, {}, {}};
+    if (Target.CellGrid && Target.CellGrid->bSphere) Shape.SphereOrigin = Target.CellGrid->Point(FVector::ZeroVector);
+    Region.Shapes.Add(MoveTemp(Shape));
+    Region.Bounds += Bounds;
+    Region.bDirty = Region.bResidencyDirty = bChanged = true;
+}
+
+void FArchitectRegions::RemoveShape(const FArchitectBlockTarget& Target, AActor& Actor)
+{
+    const auto Key = RegionKey(Target.Center());
+    auto& Region = Regions.FindChecked(Key);
+    BatchedMeshes.Remove(FObjectKey(Actor.GetRootComponent()));
+    Region.Shapes.RemoveAll([&](const FShape& Shape) { return Shape.Native.Get() == Actor.GetRootComponent(); });
+    if (Region.Shapes.IsEmpty() && Region.Members.IsEmpty()) Regions.Remove(Key);
+    else RefitBounds(Region);
+    if (auto* Batch = Batches.Find(BatchKey(Key))) Batch->bDirty = true;
+    bChanged = true;
 }
 
 bool FArchitectRegions::Add(const FCell& Cell, FName Definition, FGuid Id)
@@ -80,17 +215,12 @@ void FArchitectRegions::Remove(const FCell& Cell)
     Addresses.Remove(Record.Id);
     auto& Region = Regions.FindChecked(Record.Key);
     Region.Members.RemoveSwap(Cell);
-    if (Region.Members.IsEmpty())
+    if (Region.Members.IsEmpty() && Region.Shapes.IsEmpty())
     {
-        if (auto* Mesh = Region.Mesh.Get()) Mesh->DestroyComponent();
+        if (auto* Batch = Batches.Find(BatchKey(Record.Key))) Batch->bDirty = true;
         Regions.Remove(Record.Key);
     }
-    else
-    {
-        Region.Bounds = FBox(ForceInit);
-        for (const auto& Member : Region.Members) Region.Bounds += Member.Center();
-        Region.bDirty = true;
-    }
+    else RefitBounds(Region);
     DirtyNeighbours(Cell);
 }
 
@@ -129,21 +259,7 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
     auto* State = Planets.Find(FObjectKey(&Planet));
     if (!State || !State->Stored) return true;
     auto& Data = *State->Stored;
-    // Wedges and clipped solids keep their exact surface, including at the horizon.
-    for (const auto& Entry : State->Exact)
-    {
-        auto* Actor = Entry.Value.Get();
-        if (!Actor) return false;
-        auto* Mesh = CastChecked<UProceduralMeshComponent>(Actor->GetRootComponent());
-        const bool bActive = Mesh->GetCollisionEnabled() != ECollisionEnabled::NoCollision;
-        const auto& Bounds = State->BoundsByActor.FindChecked(FObjectKey(Actor));
-        const double Range = CollisionCm + (bActive ? 400. : 0.);
-        bool bNear = false;
-        for (const auto& Point : Observers)
-            if (Bounds.ComputeSquaredDistanceToPoint(Point) <= Range*Range) { bNear = true; break; }
-        if (bActive != bNear)
-            Mesh->SetCollisionEnabled(bNear ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
-    }
+    bool bShapeTransition = false;
     using EDetail = FArchitectRegions::EDetail;
     const auto Relative = Frame.GetRelativeTransform(Planet.GetActorTransform());
     if (!Relative.Equals(Data.RelativeFrame))
@@ -164,6 +280,29 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
         const double Mid = DetailCm + (Region.Detail == EDetail::Distant ? 0. : 1000.);
         const auto Desired = DistanceSq <= Near*Near ? EDetail::Individual
             : DistanceSq <= Mid*Mid ? EDetail::Surface : EDetail::Distant;
+        // Only inspect individual bounds in or crossing the nearby tier.
+        if (Region.bResidencyDirty || Desired == EDetail::Individual || Region.Detail == EDetail::Individual)
+        {
+            for (const auto& Shape : Region.Shapes)
+            {
+                auto* Mesh = Shape.Native.Get();
+                if (!Mesh) return false;
+                const bool bActive = Mesh->GetCollisionEnabled() != ECollisionEnabled::NoCollision;
+                const double Range = CollisionCm + (bActive ? 400. : 0.);
+                bool bNear = false;
+                for (const auto& Point : Observers)
+                    if (Shape.Bounds.ComputeSquaredDistanceToPoint(Point) <= Range*Range) { bNear = true; break; }
+                if (bActive != bNear)
+                    Mesh->SetCollisionEnabled(bNear ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+
+                const FObjectKey Key(Mesh);
+                const bool bBatch = Desired != EDetail::Individual;
+                if (Data.BatchedMeshes.Contains(Key) == bBatch) continue;
+                if (bBatch) Data.BatchedMeshes.Add(Key);
+                else Data.BatchedMeshes.Remove(Key);
+                bShapeTransition = true;
+            }
+        }
         if (Region.Detail == Desired && !Region.bResidencyDirty) continue;
         if (Region.Detail == EDetail::Individual || Desired == EDetail::Individual || Region.bResidencyDirty)
         {
@@ -184,11 +323,25 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
         Region.bResidencyDirty = false;
         Region.bDirty = Data.bChanged = true;
     }
+    if (bShapeTransition)
+    {
+        State->NumPresented = 0;
+        if (!Data.bChart)
+        {
+            for (auto& Block : State->Placed)
+                if (auto* Native = Block.Native.Get())
+                {
+                    const bool bIndividual = !Data.BatchedMeshes.Contains(FObjectKey(Native));
+                    Native->SetVisibility(bIndividual && !Block.Unit.IsValid());
+                    if (auto* Unit = Block.Unit.Get()) Unit->SetVisibility(bIndividual);
+                }
+        }
+    }
     if (!Data.bChart && Data.bChanged) Data.PresentNative(Planet);
     return true;
 }
 
-void FArchitectRegions::Build(FRegion& Region)
+void FArchitectRegions::Build(FBatch& Region)
 {
     Region.Sections.Reset();
     Region.Positions.Reset();
@@ -196,7 +349,22 @@ void FArchitectRegions::Build(FRegion& Region)
     TMap<FVector, int32> Vertices;
     TMap<FName, int32> Materials;
     TMap<FCell, uint8> Consumed;
-    for (const auto& C : Region.Members)
+    const auto SectionFor = [&](FName Material) -> FSection&
+    {
+        if (const auto* Index = Materials.Find(Material)) return Region.Sections[*Index];
+        const int32 Index = Region.Sections.AddDefaulted();
+        Materials.Add(Material, Index);
+        Region.Sections[Index].Material = Material;
+        return Region.Sections[Index];
+    };
+    const auto Corner = [&](const FVector& Point)
+    {
+        if (const auto* Index = Vertices.Find(Point)) return *Index;
+        const int32 NewIndex = Region.Positions.Add(Point);
+        Vertices.Add(Point, NewIndex);
+        return NewIndex;
+    };
+    const auto BuildCell = [&](const FCell& C)
     {
         const auto& Record = Cells.FindChecked(C);
         const int32 Split = SplitCount(C);
@@ -206,21 +374,9 @@ void FArchitectRegions::Build(FRegion& Region)
         {
             // Four corners in perimeter order. Keep a separate UV seam for each
             // face, but project each shared native position only once per chart.
-            int32* Slot = Materials.Find(Record.Material);
-            if (!Slot)
-            {
-                const int32 Index = Region.Sections.AddDefaulted();
-                Region.Sections[Index].Material = Record.Material;
-                Slot = &Materials.Add(Record.Material, Index);
-            }
-            auto& S = Region.Sections[*Slot];
+            auto& S = SectionFor(Record.Material);
             const int32 Base = S.Corners.Num();
-            for (const FVector& Point : {A,B,D,E})
-            {
-                int32* Index = Vertices.Find(Point);
-                if (!Index) Index = &Vertices.Add(Point, Region.Positions.Add(Point));
-                S.Corners.Add(*Index);
-            }
+            for (const FVector& Point : {A,B,D,E}) S.Corners.Add(Corner(Point));
             const double Width = (B-A).Length() / 100.;
             const double Height = (E-A).Length() / 100.;
             S.UV.Append({{0.,0.},{Width,0.},{Width,Height},{0.,Height}});
@@ -251,7 +407,7 @@ void FArchitectRegions::Build(FRegion& Region)
             // At distance merge short runs within one region only. Never bridge
             // an opening, a material boundary or a change in grid resolution.
             int32 Run = 1;
-            if (Region.Detail == EDetail::Distant && Split == 1)
+            if (Regions.FindChecked(Record.Key).Detail == EDetail::Distant && Split == 1)
             {
                 auto Next = C;
                 for (; Run < 4; ++Run)
@@ -286,6 +442,35 @@ void FArchitectRegions::Build(FRegion& Region)
                 }
             }
         }
+    };
+    for (const auto& Key : Region.Children)
+        for (const auto& Cell : Regions.FindChecked(Key).Members) BuildCell(Cell);
+    for (auto& Section : Region.Sections) Section.QuadVertices = Section.Corners.Num();
+    for (const auto& Key : Region.Children)
+    {
+        auto& Source = Regions.FindChecked(Key);
+        for (auto& Shape : Source.Shapes)
+        {
+            auto* Native = Shape.Native.Get();
+            if (!Native) continue;
+            const auto& Mesh = *Native->GetProcMeshSection(0);
+            auto& S = SectionFor(Shape.Material);
+            const auto Emit = [&](const FProcMeshVertex& V)
+            {
+                S.Indices.Add(S.Corners.Num());
+                S.Corners.Add(Corner(Shape.Center + V.Position));
+                S.UV.Add(V.UV0);
+                S.SourceNormals.Add(V.Normal);
+            };
+            if (Shape.SphereOrigin)
+            {
+                auto& LOD = Source.Detail == EDetail::Distant ? Shape.DistantIndices : Shape.MiddleIndices;
+                if (LOD.IsEmpty()) SphereIndices(Mesh, *Shape.SphereOrigin - Shape.Center, Source.Detail, LOD);
+                for (int32 I : LOD) Emit(Mesh.ProcVertexBuffer[I]);
+            }
+            else
+                for (uint32 I : Mesh.ProcIndexBuffer) Emit(Mesh.ProcVertexBuffer[I]);
+        }
     }
 }
 
@@ -296,20 +481,29 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
     bChart = true;
     if (!bAll && !bChanged) return;
     const auto Frame = RelativeFrame * Planet.GetActorTransform();
-    for (auto& Pair : Regions)
+    if (bChanged)
     {
-        auto& R = Pair.Value;
-        if (R.bResidencyDirty || (!bAll && !R.bDirty)) continue;
+        for (auto& Pair : Batches) Pair.Value.Children.Reset();
+        for (auto& Pair : Regions)
+        {
+            auto& R = Pair.Value;
+            if (R.bResidencyDirty) continue;
+            auto& Batch = Batches.FindOrAdd(BatchKey(Pair.Key));
+            Batch.bDirty |= R.bDirty;
+            R.bDirty = false;
+            if (R.Detail != EDetail::Individual) Batch.Children.Add(Pair.Key);
+        }
+    }
+    for (auto It = Batches.CreateIterator(); It; ++It)
+    {
+        auto& R = It.Value();
+        if (!bAll && !R.bDirty) continue;
         const bool bRebuild = R.bDirty || !R.Mesh.IsValid();
         R.bDirty = false;
-        if (R.Detail == EDetail::Individual)
+        if (R.Children.IsEmpty())
         {
             if (auto* Old = R.Mesh.Get()) Old->DestroyComponent();
-            R.Mesh.Reset();
-            R.Sections.Reset();
-            R.Positions.Reset();
-            R.Projected.Reset();
-            R.Exposed = R.Quads = 0;
+            It.RemoveCurrent();
             continue;
         }
         if (bRebuild) Build(R);
@@ -354,7 +548,7 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             S.Normals.SetNumUninitialized(Count);
             S.Tangents.SetNumUninitialized(Count);
             for (int32 J = 0; J < Count; ++J) S.Points[J] = R.Projected[S.Corners[J]];
-            for (int32 J = 0, K = 0; J < Count; J += 4, K += 6)
+            for (int32 J = 0, K = 0; J < S.QuadVertices; J += 4, K += 6)
             {
                 const FVector& A = S.Points[J];
                 const FVector N = FVector::CrossProduct(S.Points[S.Indices[K+2]] - A,
@@ -365,6 +559,25 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
                 {
                     S.Normals[L] = N;
                     S.Tangents[L] = Basis;
+                }
+            }
+            for (int32 J = S.QuadVertices; J < Count; J += 3)
+            {
+                const int32 Base = J - S.QuadVertices;
+                const FVector X = S.Points[J+1] - S.Points[J];
+                const FVector Y = S.Points[J+2] - S.Points[J];
+                const FVector N = (Y ^ X).GetSafeNormal(TNumericLimits<double>::Min());
+                const FVector2D U = S.UV[J+1] - S.UV[J], V = S.UV[J+2] - S.UV[J];
+                const FVector Tangent = (X*V.Y - Y*U.Y) * FMath::Sign(FVector2D::CrossProduct(U, V));
+                const FVector A = R.Positions[S.Corners[J]];
+                const FVector NativeN = Frame.TransformVectorNoScale(
+                    ((R.Positions[S.Corners[J+2]] - A) ^ (R.Positions[S.Corners[J+1]] - A)).GetSafeNormal(TNumericLimits<double>::Min()));
+                const auto Rotation = FQuat::FindBetweenNormals(NativeN, N);
+                for (int32 L = 0; L < 3; ++L)
+                {
+                    const auto Normal = Rotation.RotateVector(Frame.TransformVectorNoScale(S.SourceNormals[Base+L]));
+                    S.Normals[J+L] = Normal;
+                    S.Tangents[J+L] = FProcMeshTangent(FVector::VectorPlaneProject(Tangent,Normal).GetSafeNormal(),false);
                 }
             }
             if (bRebuild)
@@ -394,13 +607,19 @@ FString FArchitectRegions::Stats() const
         if (R.Detail == EDetail::Individual) NearCount += R.Members.Num();
         else if (R.Detail == EDetail::Surface) MidCount += R.Members.Num();
         else FarCount += R.Members.Num();
+    }
+    int32 Triangles = 0;
+    for (const auto& Pair : Batches)
+    {
+        const auto& R = Pair.Value;
+        for (const auto& S : R.Sections) Triangles += S.Indices.Num() / 3;
         Meshes += R.Mesh.IsValid();
         Sections += R.Sections.Num();
         Exposed += R.Exposed;
         Quads += R.Quads;
     }
-    return FString::Printf(TEXT("cells=%d regions=%d near=%d mid=%d far=%d meshes=%d sections=%d exposed=%d quads=%d"),
-        Cells.Num(), Regions.Num(), NearCount, MidCount, FarCount, Meshes, Sections, Exposed, Quads);
+    return FString::Printf(TEXT("cells=%d regions=%d near=%d mid=%d far=%d meshes=%d sections=%d exposed=%d quads=%d batchedShapes=%d triangles=%d"),
+        Cells.Num(), Regions.Num(), NearCount, MidCount, FarCount, Meshes, Sections, Exposed, Quads, BatchedMeshes.Num(), Triangles);
 }
 
 FString UArchitectBlockWorld::RegionalStats(const AActor& Planet) const

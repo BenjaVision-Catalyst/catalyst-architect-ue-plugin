@@ -574,6 +574,84 @@ bool FArchitectCircleLayersTest::RunTest(const FString&)
     TestTrue(TEXT("The two upper meshes cover the coarse cap with the same oppositely wound triangles"), bCapMeshesMatch);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectDistanceTest, "Catalyst.Architect.Blocks.CurvedResidency",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectDistanceTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Blocks = World->GetSubsystem<UArchitectBlockWorld>();
+    auto* Planet = World->SpawnActor<AActor>();
+    const FVector Origin(6400., 6400., 6400.);
+    const FArchitectSurveyCellGrid Grid{FGuid::NewGuid(), FTransform(Origin), {}, true};
+    const FArchitectBlockTarget A{{0,1,1,1}, {}, Grid}, B{{2,1,0,1}, {}, Grid};
+    const FGuid First = FGuid::NewGuid(), Second = FGuid::NewGuid();
+    if (!TestTrue(TEXT("Two neighbouring sphere blocks"),
+        Blocks->TrackPlacement(*Planet, FTransform::Identity, A, TEXT("SandstoneBlock"), First)
+        && Blocks->TrackPlacement(*Planet, FTransform::Identity, B, TEXT("SandstoneBlock"), Second))) return false;
+
+    const auto Observe = [&](double Distance)
+    {
+        const FVector At = Origin + FVector(Distance,0,0);
+        TestTrue(TEXT("Update curved residency"), Blocks->UpdateResidency(*Planet, FTransform::Identity, {&At,1}));
+        Blocks->PresentBlocks(*Planet, true, [](const FVector& In, FVector& Out) { Out = In; return true; });
+    };
+    const auto Hit = [&]() -> AActor*
+    {
+        FHitResult H;
+        const auto Direction = (A.Center() - Origin + FVector(0., 3., 0.)).GetSafeNormal();
+        World->LineTraceSingleByChannel(H, Origin + Direction * 260., A.Center(), ECC_Visibility);
+        return H.GetActor();
+    };
+    const auto Count = [&]()
+    {
+        int32 Total = 0;
+        TInlineComponentArray<UProceduralMeshComponent*> Meshes(Planet);
+        for (auto* Mesh : Meshes)
+        {
+            if (!Mesh->ComponentHasTag(TEXT("ArchitectRegion"))) continue;
+            TestTrue(TEXT("A visible render batch never supplies collision"),
+                Mesh->IsVisible() && Mesh->GetCollisionEnabled() == ECollisionEnabled::NoCollision
+                && Mesh->bNeverDistanceCull);
+            for (int32 I = 0; I < Mesh->GetNumSections(); ++I)
+                Total += Mesh->GetProcMeshSection(I)->ProcIndexBuffer.Num()/3;
+        }
+        return Total;
+    };
+    Observe(0.);
+    auto* Block = Hit();
+    if (!TestNotNull(TEXT("The exact near mesh is traceable"), Block)) return false;
+    auto* Native = CastChecked<UProceduralMeshComponent>(Block->GetRootComponent());
+    const int32 Full = Native->GetProcMeshSection(0)->ProcIndexBuffer.Num()/3;
+    TestEqual(TEXT("Near hit keeps its ID"), Blocks->IdentityOf(*Planet, Block), First);
+    Observe(4400.);
+    const int32 Mid = Count();
+    TestTrue(TEXT("The middle tier simplifies both skins"), Mid > 0 && Mid < 2*Full);
+    TestTrue(TEXT("Same-material shapes share a section"),
+        Blocks->RegionalStats(*Planet).Contains(TEXT("meshes=1 sections=1 ")));
+    TestNull(TEXT("The exact collider is inactive"), Hit());
+    Observe(500000.);
+    const int32 Far = Count();
+    AddInfo(FString::Printf(TEXT("Sphere pair triangles near=%d middle=%d far=%d"), 2*Full, Mid, Far));
+    TestTrue(TEXT("Horizon detail is cheaper and remains visible"), Far > 0 && Far < Mid);
+    TestTrue(TEXT("The distant hit mesh and address remain intact"),
+        Native->GetProcMeshSection(0)->ProcIndexBuffer.Num() == 3*Full
+        && Blocks->IdentityOf(*Planet, Block) == First && !Blocks->Prepare(*Planet,FTransform::Identity,A));
+    Observe(0.);
+    TestTrue(TEXT("No duplicate batches after returning"), Count() == 0 && Hit() == Block);
+    // The closest observer owns the detail decision, independent of order.
+    const FVector Both[] = {Origin + FVector(500000.,0,0), Origin};
+    TestTrue(TEXT("A second local player retains physical contact"),
+        Blocks->UpdateResidency(*Planet, FTransform::Identity, Both) && Hit() == Block);
+    Observe(500000.);
+    TestEqual(TEXT("Revisit reuses the same detail"), Count(), Far);
+    Blocks->RetirePiece(*Planet, A, *Block);
+    Observe(500000.);
+    TestTrue(TEXT("Retirement removes only one member"), Count() > 0 && Count() < Far);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectResidencyTest, "Catalyst.Architect.Blocks.RegionalResidency",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -635,13 +713,10 @@ bool FArchitectResidencyTest::RunTest(const FString&)
     const FArchitectCell Coarse{4,1365,427,1737}, Fine{4,1366,854,3474};
     const auto CountFaces = [&]()
     {
-        int32 Total = 0;
-        for (auto& Pair : Split.Regions)
-        {
-            Split.Build(Pair.Value);
-            Total += Pair.Value.Exposed;
-        }
-        return Total;
+        FArchitectRegions::FBatch Batch;
+        Split.Regions.GenerateKeyArray(Batch.Children);
+        Split.Build(Batch);
+        return Batch.Exposed;
     };
     TestTrue(TEXT("Index split layer"), Split.Add(Coarse, Type, Id));
     TestEqual(TEXT("Four exposed roof tiles"), CountFaces(), 9);

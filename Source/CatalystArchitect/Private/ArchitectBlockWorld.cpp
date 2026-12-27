@@ -776,6 +776,7 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
     {
         if (!State.Stored) State.Stored = MakeShared<FArchitectRegions>();
         State.Exact.Add(Target, Actor);
+        State.Stored->AddShape(Target, Definition, *Actor, State.BoundsByActor.FindChecked(FObjectKey(Actor)));
     }
     else if (!TrackCell(Planet, Target.Cell, Definition, Id)) return false;
     State.Accepted.Add(Target, FPlanetBlocks::FAccepted{Id, State.NextOrder++});
@@ -1346,7 +1347,7 @@ void UArchitectBlockWorld::RetirePiece(AActor& Planet, const FArchitectBlockTarg
     if (auto* State = Planets.Find(FObjectKey(&Planet)))
     {
         State->Accepted.Remove(Target);
-        State->Exact.Remove(Target);
+        if (State->Exact.Remove(Target) && State->Stored) State->Stored->RemoveShape(Target, Block);
         if (State->Stored && !Target.GridId().IsValid()) State->Stored->Remove(Target.Cell);
     }
     ReleaseActor(Planet, Target, Block);
@@ -1420,6 +1421,13 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
             continue;
         }
         const FProcMeshSection& Section = *Native->GetProcMeshSection(0);
+        if (State->Stored && State->Stored->BatchedMeshes.Contains(FObjectKey(Native)))
+        {
+            Native->SetVisibility(false);
+            if (auto* Unit = Block.Unit.Get()) Unit->SetVisibility(false);
+            if (auto* Visual = Block.Visual.Get()) Visual->SetVisibility(false);
+            continue;
+        }
         const FTransform& NativeTransform = Native->GetComponentTransform();
         FVector Pivot;
         bool bInChart = ProjectPosition(NativeTransform.GetLocation(), Pivot);
@@ -1546,6 +1554,7 @@ void UArchitectBlockWorld::RestoreNativeBlocks(const AActor& Planet)
         }
         if (auto* Native = Block.Native.Get())
         {
+            if (State->Stored && State->Stored->BatchedMeshes.Contains(FObjectKey(Native))) continue;
             if (auto* Unit = Block.Unit.Get())
             {
                 Unit->SetRelativeTransform(Block.NativeUnit);
