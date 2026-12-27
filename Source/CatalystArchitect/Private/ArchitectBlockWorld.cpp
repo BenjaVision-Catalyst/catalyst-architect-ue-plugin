@@ -85,6 +85,9 @@ const TCHAR* MaterialPath(FName Definition)
 void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FArchitectSurveyCellGrid* Grid,
     const TSet<FArchitectCell>* Course = nullptr)
 {
+    // A course shares the incoming brick's coordinate origin. Orient each
+    // boundary triangle from inside the cell that contributes it.
+    const FVector Interior = Course ? Cell.Center() : Brick.Center;
     const auto Triangle = [&](FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis)
     {
         if (Grid)
@@ -93,7 +96,7 @@ void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FAr
             B = Grid->Point(B);
             C = Grid->Point(C);
         }
-        if (FVector::DotProduct(FVector::CrossProduct(C - A, B - A), (A + B + C) / 3. - Brick.Center) < 0.)
+        if (FVector::DotProduct(FVector::CrossProduct(C - A, B - A), (A + B + C) / 3. - Interior) < 0.)
         {
             Swap(B, C);
         }
