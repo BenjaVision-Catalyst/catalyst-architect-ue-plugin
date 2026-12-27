@@ -99,7 +99,7 @@ struct FArchitectRegions;
 using FArchitectBrickEdge = TPair<FVector, FVector>;
 
 /** Native collision and presentation for accepted body-fixed construction. */
-UCLASS()
+UCLASS(Config=Game)
 class CATALYSTARCHITECT_API UArchitectBlockWorld final : public UWorldSubsystem
 {
     GENERATED_BODY()
@@ -144,6 +144,10 @@ public:
     void RestoreNativeBlocks(const AActor& Planet);
 
 private:
+    /** Projects can opt into their traversal profile without changing terrain collision. */
+    UPROPERTY(Config)
+    FName BlockCollisionProfile = TEXT("BlockAll");
+
     friend struct FArchitectRegions;
     void ReleaseActor(AActor& Planet, const FArchitectBlockTarget& Target, AActor& Block);
     bool ActivateCell(AActor& Planet, const FTransform& Frame, const FArchitectCell& Cell, FName Definition, FGuid Id);

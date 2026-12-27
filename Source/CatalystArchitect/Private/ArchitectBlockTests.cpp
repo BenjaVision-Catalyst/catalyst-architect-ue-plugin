@@ -68,6 +68,12 @@ bool FArchitectBlocksTest::RunTest(const FString&)
         return false;
     }
     auto* Native = CastChecked<UProceduralMeshComponent>(Placed->GetRootComponent());
+    const auto& Slope = Native->GetWalkableSlopeOverride();
+    TestTrue(TEXT("A 45 degree shell seam and slopes through 50 degrees are walkable"),
+        FMath::IsNearlyEqual(Slope.ModifyWalkableFloorZ(.71f), FMath::Cos(FMath::DegreesToRadians(50.f))));
+    TestTrue(TEXT("A character with a higher limit retains it"), Slope.ModifyWalkableFloorZ(.5f) == .5f);
+    TestTrue(TEXT("Native build surfaces still block character movement"),
+        Native->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block);
     const FVector Offset(0., 450., 300.);
     const auto Project = [&](const FVector& Source, FVector& Out)
     {

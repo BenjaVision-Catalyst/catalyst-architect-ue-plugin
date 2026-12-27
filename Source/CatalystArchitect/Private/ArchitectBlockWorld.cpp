@@ -1018,7 +1018,10 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     Mesh->SetWorldLocationAndRotation(Location, PlanetFrame.GetRotation());
     Mesh->bAllowCullDistanceVolume = false;
     Mesh->bNeverDistanceCull = true;
-    Mesh->SetCollisionProfileName(TEXT("BlockAll"));
+    Mesh->SetCollisionProfileName(BlockCollisionProfile);
+    // Sphere shell seams can expose 45-degree faces. Let CharacterMovement
+    // classify the native contact in its gravity frame, including after reload.
+    Mesh->SetWalkableSlopeOverride(FWalkableSlopeOverride(WalkableSlope_Increase, 50.f));
     Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Mesh->SetVisibility(false);
     Mesh->SetCanEverAffectNavigation(false);
