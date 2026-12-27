@@ -12,6 +12,9 @@ struct FArchitectPresentation
     // Only for charts affine in altitude with a contiguous radial domain.
     TOptional<FVector> RadialCenter;
     TFunction<void(class UProceduralMeshComponent&)> OnUpload;
+    // When every section has a compatible material the renderer projects
+    // the immutable body-space vertices, including procedural staging.
+    TFunction<UMaterialInterface*(UMaterialInterface*)> ProjectedMaterial;
     bool bNativeHierarchy = false;
 };
 

@@ -71,19 +71,49 @@ FBlake3Hash FArchitectPageStream::Signature(const FArchitectRegions& Input, cons
         Hash.Update(*S, S.Len()*sizeof(TCHAR));
     };
     Add(Version);
-    Add(Keys.Num());
-    for (const auto& Key : Keys)
+    // Full geometry has no cross-cell simplification. Identity, interest
+    // level and the grouping of cells into runs do not affect its surface.
+    // Include neighbour occupancy and the complete fitted geometry below.
+    const bool Full = !Keys.IsEmpty() && Input.Regions.FindChecked(Keys[0]).Detail == EDetail::Full;
+    Add(Full);
+    if (Full)
     {
-        const auto& R = Input.Regions.FindChecked(Key);
-        Add(Key);
-        Add(R.Detail);
-        Add(R.Members.Num());
-        for (const auto& Cell : R.Members)
+        const auto Root = Parent(Keys[0]);
+        Add(Root);
+        TArray<FArchitectCell> Cells;
+        Input.Cells.GenerateKeyArray(Cells);
+        Cells.Sort([](const auto& A,const auto& B)
+        {
+            return A.Face!=B.Face ? A.Face<B.Face : A.RadiusMeters!=B.RadiusMeters ?
+                A.RadiusMeters<B.RadiusMeters : A.U!=B.U ? A.U<B.U : A.V<B.V;
+        });
+        Add(Cells.Num());
+        for (const auto& Cell : Cells)
         {
             const auto& Record = Input.Cells.FindChecked(Cell);
             Add(Cell.Face); Add(Cell.RadiusMeters); Add(Cell.U); Add(Cell.V);
-            Add(Record.Id);
-            Material(Record.Material);
+            const bool Local = Parent(Record.Key)==Root;
+            Add(Local);
+            if (Local) Material(Record.Material);
+        }
+    }
+    else Add(Keys.Num());
+    for (const auto& Key : Keys)
+    {
+        const auto& R = Input.Regions.FindChecked(Key);
+        if (Full && R.Shapes.IsEmpty()) continue;
+        Add(Key);
+        Add(R.Detail);
+        if (!Full)
+        {
+            Add(R.Members.Num());
+            for (const auto& Cell : R.Members)
+            {
+                const auto& Record = Input.Cells.FindChecked(Cell);
+                Add(Cell.Face); Add(Cell.RadiusMeters); Add(Cell.U); Add(Cell.V);
+                Add(Record.Id);
+                Material(Record.Material);
+            }
         }
         Add(R.Shapes.Num());
         for (const auto& Shape : R.Shapes)
@@ -101,6 +131,7 @@ FBlake3Hash FArchitectPageStream::Signature(const FArchitectRegions& Input, cons
             }
         }
     }
+    if (Full) return Hash.Finalize();
     // Only face occupancy outside the parent affects its output. The
     // snapshot inserts neighbours in deterministic traversal order.
     const auto Root = Parent(Keys[0]);
@@ -198,9 +229,11 @@ TUniquePtr<FArchitectPageStream::FResult> LoadPage(FArchitectRegions& Input, con
     {
         Result->bHit = true;
         Result->Batch.Children = Children;
+        Result->Batch.SurfaceKey = Id;
         return Result;
     }
     Result->Batch.Children = Children;
+    Result->Batch.SurfaceKey = Id;
     const double Start = FPlatformTime::Seconds();
     Input.Build(Result->Batch);
     Result->BuildMs = (FPlatformTime::Seconds()-Start)*1000.;
@@ -234,6 +267,12 @@ bool FArchitectPageStream::NeedsTick() const
 void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(Architect_StreamPages);
+    // A Gateway reply can land between UpdateResidency and the render view.
+    // An unclassified child is not an empty page. Defer the target swap and
+    // any completed jobs until UpdateResidency publishes the complete set.
+    // That pass marks Data.bChanged when it clears the last dirty child.
+    for (const auto& Pair : Data.Regions)
+        if (Pair.Value.bResidencyDirty) return;
     PageLimit = FMath::Max(1,MaxPages.GetValueOnGameThread());
     CornerLimit = FMath::Max(1,MaxCorners.GetValueOnGameThread());
     SectionLimit = FMath::Max(1,MaxSections.GetValueOnGameThread());
@@ -244,7 +283,6 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         for (auto& Pair : Data.Regions)
         {
             auto& Child = Pair.Value;
-            if (Child.bResidencyDirty) continue;
             auto& Target = Next.FindOrAdd(Parent(Pair.Key));
             if (Target.Children.IsEmpty()) Target.bDirty = false;
             Target.Children.Add(Pair.Key);
@@ -373,6 +411,22 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         if (!T.bSelected && (!bNativeHierarchy || Staging>=MaxJobs)) { T.bDirty = true; continue; }
         if (!T.bSelected) { ++Staging; bWaiting=true; }
         auto& B = Data.Batches.FindOrAdd(Pair.Key);
+        if (bNativeHierarchy && B.bBodySpace && B.Mesh.IsValid() && !B.bDirty &&
+            B.SurfaceKey == Pair.Value->Batch.SurfaceKey)
+        {
+            // An exact checkout may replace a run. Preserve the component,
+            // its installed hierarchy and any in-flight work for this key.
+            B.Children = MoveTemp(Pair.Value->Batch.Children);
+            if (B.bRootOnly && T.bSelected)
+            {
+                B.Sections = MoveTemp(Pair.Value->Batch.Sections);
+                B.Positions = MoveTemp(Pair.Value->Batch.Positions);
+                B.bRootOnly = false;
+                B.bRestoreSource = B.bDirty = true;
+            }
+            T.bDirty = false;
+            continue;
+        }
         Pair.Value->Batch.Mesh = B.Mesh;
         B = MoveTemp(Pair.Value->Batch);
         B.bDirty = true;

@@ -65,6 +65,11 @@ struct FArchitectRegions
         bool bDistant = false;
         bool bUpload = false;
         bool bRootOnly = false;
+        bool bBodySpace = false;
+        bool bRestoreSource = false;
+        FVector BodyPivot = FVector::ZeroVector;
+        FBlake3Hash SurfaceKey;
+        void PresentBody(const FTransform& Frame, bool bRebuild);
         double MaxReuseErrorCm = 0.;
         void SetObserverDistance(double DistanceSq)
         {

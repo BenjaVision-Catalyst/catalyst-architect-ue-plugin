@@ -195,7 +195,7 @@ void FArchitectRegions::RemoveShape(const FArchitectBlockTarget& Target, AActor&
     Region.Shapes.RemoveAll([&](const FShape& Shape) { return Shape.Native.Get() == Actor.GetRootComponent(); });
     if (Region.Shapes.IsEmpty() && Region.Members.IsEmpty() && !Region.Runs) Regions.Remove(Key);
     else RefitBounds(Region);
-    if (auto* Batch = Batches.Find(BatchKey(Key))) Batch->bDirty = true;
+    if (auto* Batch = Batches.Find(BatchKey(Key)); !Stream && Batch) Batch->bDirty = true;
     bChanged = true;
 }
 
@@ -231,7 +231,7 @@ void FArchitectRegions::Remove(const FCell& Cell)
     Region.Centers.RemoveAtSwap(Member);
     if (Region.Members.IsEmpty() && Region.Shapes.IsEmpty() && !Region.Runs)
     {
-        if (auto* Batch = Batches.Find(BatchKey(Record.Key))) Batch->bDirty = true;
+        if (auto* Batch = Batches.Find(BatchKey(Record.Key)); !Stream && Batch) Batch->bDirty = true;
         Regions.Remove(Record.Key);
     }
     else RefitBounds(Region);
@@ -729,6 +729,18 @@ void FArchitectRegions::FBatch::IndexRays()
     }
 }
 
+void FArchitectRegions::FBatch::PresentBody(const FTransform& Frame, bool bRebuild)
+{
+    // Small coordinates for Nanite quantization. A view change never enters
+    // this coordinate frame, even for tilted or nested grids.
+    if (bRebuild && !bRestoreSource) BodyPivot = Positions[0];
+    Pose = FTransform(BodyPivot) * Frame;
+    bUpload = bRebuild;
+    if (!bUpload) return;
+    Projected.SetNumUninitialized(Positions.Num());
+    for (int32 I = 0; I < Positions.Num(); ++I) Projected[I] = Positions[I] - BodyPivot;
+}
+
 void FArchitectRegions::FBatch::ProjectVertices(const FTransform& Frame,
     TFunctionRef<bool(const FVector&, FVector&)> Project, bool bRebuild, bool bAllowReuse, bool bRadial)
 {
@@ -844,7 +856,13 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             Batch.Children.Add(Pair.Key);
         }
     }
-    struct FWork { FBatch* Batch; bool bRebuild; FIntVector Key; };
+    struct FWork
+    {
+        FBatch* Batch;
+        bool bRebuild;
+        FIntVector Key;
+        TArray<UMaterialInterface*, TInlineAllocator<6>> Materials;
+    };
     TArray<FWork, TInlineAllocator<128>> Work;
     for (auto It = Batches.CreateIterator(); It; ++It)
     {
@@ -873,7 +891,24 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             continue;
         }
 
-        if (Stream && Stream->bNativeHierarchy)
+        auto& Item = Work.Emplace_GetRef(FWork{&R, bRebuild, It.Key(), {}});
+        if (bRebuild)
+        {
+            R.bBodySpace = Presentation && Presentation->ProjectedMaterial && !R.Sections.IsEmpty();
+            for (const auto& S : R.Sections)
+            {
+                auto* Original = UArchitectBlockWorld::SurfaceMaterial(S.Material);
+                auto* Material = R.bBodySpace && Original ? Presentation->ProjectedMaterial(Original) : nullptr;
+                if (!Material) { R.bBodySpace = false; Item.Materials.Reset(); break; }
+                Item.Materials.Add(Material);
+            }
+        }
+        if (R.bBodySpace && (!Presentation || !Presentation->ProjectedMaterial))
+        {
+            R.bBodySpace = false;
+            Item.bRebuild = true;
+        }
+        if (Stream && Stream->bNativeHierarchy && !R.bBodySpace)
         {
             double Nearest = TNumericLimits<double>::Max();
             for (const auto& Child : R.Children)
@@ -882,7 +917,6 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             R.SetObserverDistance(Nearest);
         }
         else R.MaxReuseErrorCm = 0.;
-        Work.Add(FWork{&R, bRebuild, It.Key()});
     }
 
     const double ProjectStart = Start ? FPlatformTime::Seconds() : 0.;
@@ -891,7 +925,8 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
     ParallelFor(Work.Num(), [&](int32 Index)
     {
         const auto& Item = Work[Index];
-        Item.Batch->ProjectVertices(Frame, Project, Item.bRebuild, bParallelProjection, bRadial);
+        if (Item.Batch->bBodySpace) Item.Batch->PresentBody(Frame,Item.bRebuild);
+        else Item.Batch->ProjectVertices(Frame, Project, Item.bRebuild, bParallelProjection, bRadial);
     }, bParallelProjection ? EParallelForFlags::Unbalanced : EParallelForFlags::ForceSingleThread);
     const double ProjectSeconds = Start ? FPlatformTime::Seconds() - ProjectStart : 0.;
     int32 Uploads = 0, Reused = 0;
@@ -928,6 +963,7 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             continue;
         }
         Uploads += R.Sections.Num();
+        const auto& NormalFrame = R.bBodySpace ? FTransform::Identity : Frame;
         for (int32 I = 0; I < R.Sections.Num(); ++I)
         {
             auto& S = R.Sections[I];
@@ -958,12 +994,12 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
                 const FVector2D U = S.UV[J+1] - S.UV[J], V = S.UV[J+2] - S.UV[J];
                 const FVector Tangent = (X*V.Y - Y*U.Y) * FMath::Sign(FVector2D::CrossProduct(U, V));
                 const FVector A = R.Positions[S.Corners[J]];
-                const FVector NativeN = Frame.TransformVectorNoScale(
+                const FVector NativeN = NormalFrame.TransformVectorNoScale(
                     ((R.Positions[S.Corners[J+2]] - A) ^ (R.Positions[S.Corners[J+1]] - A)).GetSafeNormal(TNumericLimits<double>::Min()));
                 const auto Rotation = FQuat::FindBetweenNormals(NativeN, N);
                 for (int32 L = 0; L < 3; ++L)
                 {
-                    const auto Normal = Rotation.RotateVector(Frame.TransformVectorNoScale(S.SourceNormals[Base+L]));
+                    const auto Normal = Rotation.RotateVector(NormalFrame.TransformVectorNoScale(S.SourceNormals[Base+L]));
                     Normals[J+L] = Normal;
                     Tangents[J+L] = FProcMeshTangent(FVector::VectorPlaneProject(Tangent,Normal).GetSafeNormal(),false);
                 }
@@ -971,12 +1007,21 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             if (bRebuild)
             {
                 Mesh->CreateMeshSection(I, Points, S.Indices, Normals, S.UV, {}, Tangents, false);
-                Mesh->SetMaterial(I, UArchitectBlockWorld::SurfaceMaterial(S.Material));
+                Mesh->SetMaterial(I, R.bBodySpace ? Item.Materials[I] : UArchitectBlockWorld::SurfaceMaterial(S.Material));
             }
             else Mesh->UpdateMeshSection(I, Points, Normals, {}, {}, Tangents);
         }
+        if (R.bBodySpace)
+        {
+            Mesh->ComponentTags.AddUnique(TEXT("ArchitectBodySpace"));
+            R.Projected.Empty();
+        }
+        else Mesh->ComponentTags.Remove(TEXT("ArchitectBodySpace"));
         if (!Mesh->IsRegistered()) Mesh->RegisterComponent();
-        if (Presentation && Presentation->OnUpload) Presentation->OnUpload(*Mesh);
+        if (Presentation && Presentation->OnUpload &&
+            !(R.bRestoreSource && R.bBodySpace && Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady"))))
+            Presentation->OnUpload(*Mesh);
+        R.bRestoreSource = false;
     }
     if (Start)
         UE_LOG(LogTemp, Display, TEXT("Architect presentation rebuilt=%d buildMs=%.4f totalMs=%.4f projectMs=%.4f reused=%d uploads=%d"),

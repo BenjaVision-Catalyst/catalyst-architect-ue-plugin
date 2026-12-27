@@ -684,6 +684,39 @@ bool FArchitectDistanceTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectBodyPageTest, "Catalyst.Architect.Blocks.BodySpaceProjection",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectBodyPageTest::RunTest(const FString&)
+{
+    FArchitectRegions Data;
+    const FArchitectCell C{4,1351,427,1737};
+    if (!Data.Add(C,TEXT("SandstoneBlock"),FGuid(1,2,3,4))) return false;
+    const FIntVector K = Data.Cells.FindChecked(C).Key;
+    Data.Regions.FindChecked(K).Detail = FArchitectRegions::EDetail::Full;
+    const auto Original = FArchitectPageStream::Signature(Data,{K});
+    Data.Cells.FindChecked(C).Id = FGuid();
+    const auto Root = FIntVector(FMath::FloorToInt(K.X/4.),FMath::FloorToInt(K.Y/4.),FMath::FloorToInt(K.Z/4.))*4;
+    Data.Cells.FindChecked(C).Key = Root;
+    if (Root != K) Data.Regions.Add(Root,FArchitectRegions::FRegion(Data.Regions.FindChecked(K)));
+    TestTrue(TEXT("A visual run and its exact checkout share one surface"),
+        Original == FArchitectPageStream::Signature(Data,{Root}));
+    Data.Cells.FindChecked(C).Material = TEXT("GraniteBlock");
+    TestTrue(TEXT("Changing finish invalidates the surface"),
+        Original != FArchitectPageStream::Signature(Data,{Root}));
+    FArchitectRegions::FBatch Page;
+    Page.Positions = {C.Center(), C.Center()+FVector(12,34,56)};
+    Page.PresentBody(FTransform::Identity,true);
+    TestTrue(TEXT("First upload"),Page.bUpload);
+    const auto Vertices = Page.Projected;
+    const FTransform Body(FQuat(FVector::UpVector,.7),FVector(1.e8,300,10));
+    Page.PresentBody(Body,false);
+    TestTrue(TEXT("Body motion keeps encoded vertices"),!Page.bUpload && Vertices==Page.Projected);
+    TestTrue(TEXT("Region pivot follows the body"),
+        Page.Pose.TransformPosition(Vertices[1]).Equals(Body.TransformPosition(Page.Positions[1]),1.e-6));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectProjectionTest, "Catalyst.Architect.Blocks.RegionalProjection",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -931,6 +964,15 @@ bool FArchitectStreamTest::RunTest(const FString&)
     if (Border.Batches.Num() != 1) return false;
     TestEqual(TEXT("Replacement visible"),Border.Batches.CreateConstIterator().Value().Sections[0].Material,
         FName(TEXT("GraniteBlock")));
+    // Simulate an interest promotion arriving after the residency pass.
+    const auto PriorSerial = Stream.Serial;
+    Border.Regions.FindChecked(Border.Cells.FindChecked(Left).Key).bResidencyDirty = true;
+    Stream.Tick(Border,true);
+    TestEqual(TEXT("An unclassified replacement retains the existing surface"),Border.Batches.Num(),1);
+    TestEqual(TEXT("No transient eviction"),Stream.Evictions,0);
+    TestEqual(TEXT("Promotion waits for a complete snapshot"),Stream.Serial,PriorSerial);
+    Start();
+    TestEqual(TEXT("Classified page retained"),Stream.Targets.Num(),1);
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
     ON_SCOPE_EXIT { World->DestroyWorld(false); };
     auto* Blocks = World->GetSubsystem<UArchitectBlockWorld>();
