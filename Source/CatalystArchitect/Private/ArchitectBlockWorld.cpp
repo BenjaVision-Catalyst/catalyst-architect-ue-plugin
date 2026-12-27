@@ -13,8 +13,18 @@
 #include "Operations/MeshBoolean.h"
 #include "ProceduralMeshComponent.h"
 #include "Selections/MeshConnectedComponents.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
 
 using namespace UE::Geometry;
+
+// A closed boolean cut can contain very thin triangles. The default vector
+// threshold rejects valid cross products below 1e-4 cm² and opens the solid.
+static FVector BrickNormal(const FVector& A, const FVector& B, const FVector& C)
+{
+    return FVector::CrossProduct(C - A, B - A).GetSafeNormal(TNumericLimits<double>::Min());
+}
 
 struct FArchitectBrickMesh
 {
@@ -27,26 +37,33 @@ struct FArchitectBrickMesh
     TArray<FArchitectBrickEdge> Edges;
     TSet<FObjectKey> FittedAgainst;
     bool bFitted = false;
+    // Curved faces precede the flat walls in a freshly generated sphere cell.
+    int32 SkinTriangles = 0;
 
     void Triangle(FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis,
-        const TOptional<FVector>& TextureOrigin = {})
+        const TOptional<FVector>& TextureOrigin = {}, const FVector* SphereOrigin = nullptr)
     {
-        const FVector Out = FVector::CrossProduct(C - A, B - A).GetSafeNormal();
+        const FVector Out = BrickNormal(A, B, C);
         if (Out.IsNearlyZero())
         {
             return;
         }
-        const FVector Tangent = (UAxis - Out * FVector::DotProduct(UAxis, Out)).GetSafeNormal();
         const FVector Origin = TextureOrigin.Get(A);
         for (const FVector& Point : {A, B, C})
         {
             Bounds += Point;
             Indices.Add(Vertices.Num());
             Vertices.Add(Point - Center);
-            Normals.Add(Out);
+            FVector Normal = Out;
+            if (SphereOrigin)
+            {
+                Normal = (Point - *SphereOrigin).GetSafeNormal();
+                if ((Normal | Out) < 0.) Normal = -Normal;
+            }
+            Normals.Add(Normal);
             UV.Emplace(FVector::DotProduct(Point - Origin, UAxis) / 100.,
                 FVector::DotProduct(Point - Origin, VAxis) / 100.);
-            Tangents.Emplace(Tangent, false);
+            Tangents.Emplace(FVector::VectorPlaneProject(UAxis, Normal).GetSafeNormal(), false);
         }
     }
 
@@ -55,6 +72,26 @@ struct FArchitectBrickMesh
         Mesh.CreateMeshSection(0, Vertices, Indices, Normals, UV, TArray<FColor>(), Tangents, true);
     }
 };
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectThinCutTest, "Catalyst.Architect.Blocks.ThinCut",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectThinCutTest::RunTest(const FString&)
+{
+    FArchitectBrickMesh Mesh;
+    Mesh.Center = FVector::ZeroVector;
+    const FVector A(42.6, -71.28239035, -55.46995288);
+    const FVector B(42.62803365, -71.26977325, -55.46265762);
+    const FVector C(42.60051218, -71.28222147, -55.46989355);
+    Mesh.Triangle(A, B, C, FVector::ForwardVector, FVector::UpVector);
+    if (!TestEqual(TEXT("A narrow sphere-mount cut keeps all edges"), Mesh.Indices.Num(), 3)) return false;
+    TestTrue(TEXT("The normal is finite and unit length"), Mesh.Normals[0].IsUnit());
+    Mesh.Triangle(A, B, A, FVector::ForwardVector, FVector::UpVector);
+    TestEqual(TEXT("Degenerate input is still rejected"), Mesh.Indices.Num(), 3);
+    return true;
+}
+#endif
 
 namespace
 {
@@ -82,9 +119,16 @@ const TCHAR* MaterialPath(FName Definition)
         : TEXT("/Game/Catalyst/MaterialsTextures/Surfaces/Rock/Granite/GraniteRock_visscjf/Materials/MI_Granite_Rock_visscjf_4K.MI_Granite_Rock_visscjf_4K");
 }
 
+void BuildSphere(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FArchitectSurveyCellGrid& Grid);
+
 void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FArchitectSurveyCellGrid* Grid,
     const TSet<FArchitectCell>* Course = nullptr)
 {
+    if (Grid && Grid->bSphere)
+    {
+        BuildSphere(Brick, Cell, *Grid);
+        return;
+    }
     // A course shares the incoming brick's coordinate origin. Orient each
     // boundary triangle from inside the cell that contributes it.
     const FVector Interior = Course ? Cell.Center() : Brick.Center;
@@ -225,6 +269,98 @@ void JoinStrips(int32 FirstSteps, int32 SecondSteps, FirstPoint First, SecondPoi
             AddTriangle(First(A), Second(B), First(A + 1));
             ++A;
         }
+    }
+}
+
+// N subdivisions per cube face. Normalizing the plane at unit distance is
+// 1-Lipschitz. The four unit rays lie within sqrt(2)/N of the centre ray,
+// so even the triangle interiors fall short of the radius by at most R/N^2.
+// Round up to a multiple of the finer layer's address count. Both neighbours
+// therefore compute the very same boundary, independently of residency.
+constexpr double SphereToleranceCm = .3;
+
+int32 SphereSteps(int32 Boundary, int32 Cells)
+{
+    const int32 Fine = FArchitectCell::Resolution(Boundary);
+    const int32 Needed = FMath::CeilToInt(FMath::Sqrt(Boundary * CourseCm / SphereToleranceCm));
+    return FMath::DivideAndRoundUp(Needed, Fine) * (Fine / Cells);
+}
+
+FVector CubeRay(int32 Face, double U, double V)
+{
+    const FIntVector Axes = FaceAxes[Face];
+    FVector Cube;
+    Cube[FMath::Abs(Axes.X) - 1] = FMath::Sign(Axes.X);
+    Cube[FMath::Abs(Axes.Y) - 1] = FMath::Sign(Axes.Y) * U;
+    Cube[FMath::Abs(Axes.Z) - 1] = FMath::Sign(Axes.Z) * V;
+    return Cube.GetSafeNormal();
+}
+
+void BuildSphere(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FArchitectSurveyCellGrid& Grid)
+{
+    const FVector Origin = Grid.Point(FVector::ZeroVector);
+    const int32 Layer = Cell.RadiusMeters;
+    const int32 Cells = FArchitectCell::Resolution(Layer);
+    const int32 Lower = Layer ? SphereSteps(Layer, Cells) : 0;
+    const int32 Upper = SphereSteps(Layer + 1, Cells);
+    // Form the signed integer numerator first, including on reversed cube seams.
+    const auto Point = [&](int32 Face, int32 Boundary, int32 Steps, int32 U, int32 V)
+    {
+        const int32 N = Steps * Cells;
+        const double X = double(2 * (Cell.U * Steps + U) - N) / N;
+        const double Y = double(2 * (Cell.V * Steps + V) - N) / N;
+        return Grid.Point(CubeRay(Face, X, Y) * (Boundary * CourseCm));
+    };
+    const auto Skin = [&](int32 Face, int32 Boundary, int32 Steps, bool bOuter)
+    {
+        const auto At = [&](int32 U, int32 V) { return Point(Face, Boundary, Steps, U, V); };
+        const FVector Base = At(0, 0);
+        const FVector Across = (At(Steps, 0) - Base).GetSafeNormal();
+        const FVector Along = (At(0, Steps) - Base).GetSafeNormal();
+        for (int32 U = 0; U < Steps; ++U)
+        {
+            for (int32 V = 0; V < Steps; ++V)
+            {
+                const FVector A = At(U, V), B = At(U + 1, V);
+                const FVector C = At(U + 1, V + 1), D = At(U, V + 1);
+                // FaceAxes is right-handed. Unreal uses the reverse winding.
+                Brick.Triangle(A, bOuter ? C : B, bOuter ? B : C, Across, Along, Base, &Origin);
+                Brick.Triangle(A, bOuter ? D : C, bOuter ? C : D, Across, Along, Base, &Origin);
+            }
+        }
+    };
+    if (Layer == 0)
+    {
+        for (int32 Face = 0; Face < UE_ARRAY_COUNT(FaceAxes); ++Face) Skin(Face, 1, Upper, true);
+        Brick.SkinTriangles = Brick.Indices.Num() / 3;
+        return;
+    }
+    Skin(Cell.Face, Layer, Lower, false);
+    Skin(Cell.Face, Layer + 1, Upper, true);
+    Brick.SkinTriangles = Brick.Indices.Num() / 3;
+
+    // Use a canonical strip direction so opposing walls share every diagonal.
+    for (int32 Edge = 0; Edge < 4; ++Edge)
+    {
+        const auto At = [&](int32 Boundary, int32 Steps, int32 I)
+        {
+            const int32 Fixed = (Edge & 1) ? Steps : 0;
+            return Point(Cell.Face, Boundary, Steps, Edge < 2 ? I : Fixed, Edge < 2 ? Fixed : I);
+        };
+        const FVector Base = At(Layer, Lower, 0);
+        const FVector End = At(Layer, Lower, Lower);
+        const FVector Across = (End - Base).GetSafeNormal();
+        const FVector Up = (Base - Origin).GetSafeNormal();
+        const bool bReverse = (End.X != Base.X) ? End.X < Base.X
+            : (End.Y != Base.Y ? End.Y < Base.Y : End.Z < Base.Z);
+        JoinStrips(Lower, Upper,
+            [&](int32 I) { return At(Layer, Lower, bReverse ? Lower - I : I); },
+            [&](int32 I) { return At(Layer + 1, Upper, bReverse ? Upper - I : I); },
+            [&](FVector A, FVector B, FVector C)
+            {
+                if ((FVector::CrossProduct(C - A, B - A) | (A - Brick.Center)) < 0.) Swap(B, C);
+                Brick.Triangle(A, B, C, Across, Up, Base);
+            });
     }
 }
 
@@ -369,7 +505,9 @@ void CaptureEdges(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid)
     }
 }
 
-void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid)
+constexpr int32 SphereSkinGroup = 1;
+
+void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid, const FVector* SphereOrigin)
 {
     const FVector Center = Brick.Center;
     Brick = FArchitectBrickMesh();
@@ -380,10 +518,11 @@ void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid)
         const FVector A = Solid.GetVertex(Triangle.A) + Center;
         const FVector B = Solid.GetVertex(Triangle.B) + Center;
         const FVector C = Solid.GetVertex(Triangle.C) + Center;
-        const FVector Up = Solid.GetTriNormal(Id);
+        const FVector Up = -BrickNormal(A, B, C);
         const FVector Basis = FMath::Abs(Up.Z) > .7 ? FVector::ForwardVector : FVector::UpVector;
         const FVector U = FVector::CrossProduct(Basis, Up).GetSafeNormal();
-        Brick.Triangle(A, B, C, U, FVector::CrossProduct(Up, U), Center);
+        const bool bSkin = SphereOrigin && Solid.GetTriangleGroup(Id) == SphereSkinGroup;
+        Brick.Triangle(A, B, C, U, FVector::CrossProduct(Up, U), Center, bSkin ? SphereOrigin : nullptr);
     }
 }
 
@@ -438,13 +577,8 @@ FArchitectCell FArchitectCell::At(const FVector& BodyPoint)
 
 FVector FArchitectCell::Point(double UEdge, double VEdge, double RadiusCm) const
 {
-    const FIntVector Axes = FaceAxes[Face];
     const double Count = Resolution(RadiusMeters);
-    FVector Cube;
-    Cube[FMath::Abs(Axes.X) - 1] = FMath::Sign(Axes.X);
-    Cube[FMath::Abs(Axes.Y) - 1] = FMath::Sign(Axes.Y) * (2. * UEdge / Count - 1.);
-    Cube[FMath::Abs(Axes.Z) - 1] = FMath::Sign(Axes.Z) * (2. * VEdge / Count - 1.);
-    return Cube.GetSafeNormal() * RadiusCm;
+    return CubeRay(Face, 2. * UEdge / Count - 1., 2. * VEdge / Count - 1.) * RadiusCm;
 }
 
 FVector FArchitectCell::Center() const
@@ -754,7 +888,15 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
     TOptional<FDynamicMesh3> Solid;
     const auto WeldBrick = [&]
     {
-        return WeldTriangles(Brick->Indices.Num(), [&](int32 I) { return Brick->Vertices[Brick->Indices[I]]; });
+        auto Mesh = WeldTriangles(Brick->Indices.Num(), [&](int32 I) { return Brick->Vertices[Brick->Indices[I]]; });
+        // Groups survive triangle splits. Newly exposed cutter faces stay flat.
+        if (Brick->SkinTriangles)
+        {
+            Mesh.EnableTriangleGroups();
+            for (int32 Id : Mesh.TriangleIndicesItr())
+                if (Id < Brick->SkinTriangles) Mesh.SetTriangleGroup(Id, SphereSkinGroup);
+        }
+        return Mesh;
     };
     double OriginalVolume = 0.;
     double Volume = 0.;
@@ -872,7 +1014,8 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
             UE_LOG(LogTemp, Log, TEXT("Architect fit rejected disconnected result components=%d"), Components.Num());
             return false;
         }
-        WriteCut(*Brick, *Solid);
+        const FVector Origin = Brick->SkinTriangles ? Target.CellGrid->Point(FVector::ZeroVector) : FVector::ZeroVector;
+        WriteCut(*Brick, *Solid, Brick->SkinTriangles ? &Origin : nullptr);
         Brick->bFitted = true;
         Brick->FittedAgainst = MoveTemp(FittedAgainst);
     }
@@ -1163,7 +1306,6 @@ AActor* UArchitectBlockWorld::ReceivePiece(AActor& Planet, const FTransform& Pla
         for (int32 I = 0; I < Piece.CutVertices.Num(); I += 3)
         {
             const FVector A(Piece.CutVertices[I]), B(Piece.CutVertices[I + 1]), C(Piece.CutVertices[I + 2]);
-            const FVector Normal(Piece.CutNormals[I]);
             const FVector2D UV0(Piece.CutUV[I]);
             const FVector2D UV1(Piece.CutUV[I + 1]), UV2(Piece.CutUV[I + 2]);
             const FVector Tangent = ((B - A) * (UV2.Y - UV0.Y) - (C - A) * (UV1.Y - UV0.Y))
@@ -1173,10 +1315,11 @@ AActor* UArchitectBlockWorld::ReceivePiece(AActor& Planet, const FTransform& Pla
                 const FVector Position(Piece.CutVertices[Corner]);
                 Brick.Bounds += Brick.Center + Position;
                 Brick.Vertices.Add(Position);
+                const FVector Normal(Piece.CutNormals[Corner]);
                 Brick.Normals.Add(Normal);
                 Brick.Indices.Add(Corner);
                 Brick.UV.Add(FVector2D(Piece.CutUV[Corner]));
-                Brick.Tangents.Emplace(Tangent.GetSafeNormal(), false);
+                Brick.Tangents.Emplace(FVector::VectorPlaneProject(Tangent, Normal).GetSafeNormal(), false);
             }
         }
     }
@@ -1348,8 +1491,26 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
             const int32 A = Section.ProcIndexBuffer[Triangle];
             const int32 B = Section.ProcIndexBuffer[Triangle + 1];
             const int32 C = Section.ProcIndexBuffer[Triangle + 2];
-            const FVector Normal = FVector::CrossProduct(Positions[C] - Positions[A], Positions[B] - Positions[A]).GetSafeNormal();
+            const FVector Normal = BrickNormal(Positions[A], Positions[B], Positions[C]);
             const auto& Source = Section.ProcVertexBuffer[A];
+            if (Source.Normal != Section.ProcVertexBuffer[B].Normal || Source.Normal != Section.ProcVertexBuffer[C].Normal)
+            {
+                // Map the curved tangent plane through the same planet chart as
+                // the vertices. A triangle cross product would flatten it again.
+                for (int32 Vertex : {A, B, C})
+                {
+                    const auto& V = Section.ProcVertexBuffer[Vertex];
+                    const FVector At = NativeTransform.TransformPosition(V.Position);
+                    const FVector X = NativeTransform.TransformVectorNoScale(V.Tangent.TangentX);
+                    const FVector Y = NativeTransform.TransformVectorNoScale(V.Normal ^ V.Tangent.TangentX);
+                    FVector PX, PY;
+                    const FVector T = ProjectPosition(At + X, PX) ? PX - Pivot - Positions[Vertex] : X;
+                    const FVector Bitangent = ProjectPosition(At + Y, PY) ? PY - Pivot - Positions[Vertex] : Y;
+                    Normals[Vertex] = (T ^ Bitangent).GetSafeNormal();
+                    Tangents[Vertex] = FProcMeshTangent(T.GetSafeNormal(), V.Tangent.bFlipTangentY);
+                }
+                continue;
+            }
             const FVector NativeTangent = NativeTransform.TransformVectorNoScale(Source.Tangent.TangentX);
             FVector TangentPoint;
             const FVector Tangent = ProjectPosition(NativeTransform.TransformPosition(Source.Position) + NativeTangent, TangentPoint)

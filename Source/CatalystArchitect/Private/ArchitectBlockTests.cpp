@@ -381,6 +381,85 @@ bool FArchitectSphereLayersTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSphereSurfaceTest, "Catalyst.Architect.Blocks.SphereSurface",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectSphereSurfaceTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Blocks = World->GetSubsystem<UArchitectBlockWorld>();
+    auto* Planet = World->SpawnActor<AActor>();
+    const FVector Origin(100000., -350., 72000.);
+    const FArchitectSurveyCellGrid Grid{FGuid::NewGuid(), FTransform(FQuat(FVector::RightVector, .37), Origin), {}, true};
+    const auto Place = [&](const FArchitectCell& Cell)
+    {
+        const FGuid Id = FGuid::NewGuid();
+        return Blocks->TrackPlacement(*Planet, FTransform::Identity, {Cell, {}, Grid}, TEXT("SandstoneBlock"), Id);
+    };
+    if (!TestTrue(TEXT("The core has a closed skin"), Place({}))) return false;
+    for (int32 Face = 0; Face < 6; ++Face)
+        for (int32 U = 0; U < 2; ++U)
+            for (int32 V = 0; V < 2; ++V)
+                if (!TestTrue(TEXT("Every shell address is independently available"), Place({Face, 1, U, V}))) return false;
+
+    Blocks->PresentBlocks(*Planet, true, [](const FVector& P, FVector& Q) { Q = P + FVector(0., 0., 20.); return true; });
+    TSet<FGuid> Ids;
+    TMap<FIntVector, int32> Inner;
+    double Error = 0.;
+    double Alignment = 1.;
+    for (TActorIterator<AActor> It(World); It; ++It)
+    {
+        const auto* Target = Blocks->GuideOf(*Planet, *It);
+        if (!Target) continue;
+        Ids.Add(Blocks->IdentityOf(*Planet, *It));
+        auto* Native = CastChecked<UProceduralMeshComponent>(It->GetRootComponent());
+        auto* Visual = FindObject<UProceduralMeshComponent>(*It, TEXT("ArchitectPresentedMesh"));
+        if (!TestNotNull(TEXT("Projected skin exists"), Visual)) return false;
+        const auto& S = *Native->GetProcMeshSection(0);
+        const auto& Display = *Visual->GetProcMeshSection(0);
+        if (!TestTrue(TEXT("Collision and presentation share topology"), S.bEnableCollision && !Display.bEnableCollision
+            && S.ProcIndexBuffer == Display.ProcIndexBuffer)) return false;
+        const FVector Offset = It->GetActorLocation() - Origin;
+        for (int32 I = 0; I < S.ProcIndexBuffer.Num(); I += 3)
+        {
+            const auto At = [&](int32 J) { return Offset + S.ProcVertexBuffer[S.ProcIndexBuffer[I + J]].Position; };
+            const FVector A = At(0), B = At(1), C = At(2);
+            const double R = A.Length();
+            if (FMath::Abs(B.Length() - R) > .001 || FMath::Abs(C.Length() - R) > .001) continue;
+            const FVector Nearest = FMath::ClosestPointOnTriangleToPoint(FVector::ZeroVector, A, B, C);
+            Error = FMath::Max(Error, R - Nearest.Length());
+            const bool bInside = R < 150. && Target->Cell.RadiusMeters == 1;
+            if (R < 150.)
+            {
+                // Match the core against all 24 inward patches, including the diagonals.
+                const FVector Key = (A + B + C) * 100.;
+                Inner.FindOrAdd(FIntVector(FMath::RoundToInt(Key.X), FMath::RoundToInt(Key.Y),
+                    FMath::RoundToInt(Key.Z))) += bInside ? -1 : 1;
+            }
+            for (int32 J = 0; J < 3; ++J)
+            {
+                const auto K = S.ProcIndexBuffer[I + J];
+                const FVector Expected = At(J).GetSafeNormal() * (bInside ? -1. : 1.);
+                Alignment = FMath::Min(Alignment, Expected | S.ProcVertexBuffer[K].Normal);
+                Alignment = FMath::Min(Alignment, Expected | Display.ProcVertexBuffer[K].Normal);
+            }
+        }
+    }
+    TestTrue(TEXT("All pieces retain their own identity"), Ids.Num() == 25 && !Ids.Contains(FGuid()));
+    TestTrue(TEXT("The entire triangle stays within 3 mm"), Error > 0. && Error <= .3001);
+    TestTrue(TEXT("Native and projected normals are radial"), Alignment > .99999);
+    TestTrue(TEXT("Core and shell meet"), !Inner.IsEmpty());
+    for (const auto& Pair : Inner)
+        if (!TestEqual(TEXT("Every internal triangle has an opposite"), Pair.Value, 0)) return false;
+    const FVector Direction = Grid.BodyFromGrid.TransformVectorNoScale(FVector(1., .036, .036).GetSafeNormal());
+    FHitResult Hit;
+    TestTrue(TEXT("Visibility traces hit the accepted outer skin within 3 mm"),
+        World->LineTraceSingleByChannel(Hit, Origin + Direction * 220., Origin + Direction * 180., ECC_Visibility)
+        && Ids.Contains(Blocks->IdentityOf(*Planet, Hit.GetActor())) && FMath::Abs(Hit.Distance - 20.) <= .3001);
+    return true;
+}
+
 bool FArchitectCircleLayersTest::RunTest(const FString&)
 {
     constexpr double Course = FArchitectCircleGrid::CourseCm;
