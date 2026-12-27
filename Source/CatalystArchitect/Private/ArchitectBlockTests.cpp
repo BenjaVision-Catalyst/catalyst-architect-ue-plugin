@@ -874,6 +874,61 @@ bool FArchitectResidencyTest::RunTest(const FString&)
     TestEqual(TEXT("Removal restores all roof tiles"), CountFaces(), 9);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectProxyTest, "Catalyst.Architect.Blocks.ColliderReuse",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectProxyTest::RunTest(const FString&)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Blocks = World->GetSubsystem<UArchitectBlockWorld>();
+    auto* Planet = World->SpawnActor<AActor>();
+    const FArchitectCell A{4,1351,427,1737}, B{4,1352,550,1737};
+    const auto One = FGuid::NewGuid(), Two = FGuid::NewGuid();
+    const FName Sand(TEXT("SandstoneBlock")), Granite(TEXT("GraniteBlock"));
+    const auto Frame = FTransform(FRotator(15.,25.,0.),FVector(100.,-50.,90.));
+    if (!TestTrue(TEXT("Two distinct accepted cells"),
+        Blocks->TrackPlacement(*Planet,Frame,{A,{}},Sand,One) &&
+        Blocks->TrackPlacement(*Planet,Frame,{B,{}},Granite,Two))) return false;
+    auto Observe = [&](FVector Eye)
+    {
+        TestTrue(TEXT("Update colliders"),Blocks->UpdateResidency(*Planet,Frame,{&Eye,1}));
+    };
+    auto Hit = [&](const FArchitectCell& Cell)
+    {
+        FHitResult H;
+        const auto P = Cell.Center();
+        World->LineTraceSingleByChannel(H, Frame.TransformPosition(P+P.GetSafeNormal()*120.),
+            Frame.TransformPosition(P), ECC_Visibility);
+        return H.GetActor();
+    };
+    Observe(A.Center());
+    auto* Block = Hit(A);
+    if (!TestNotNull(TEXT("Initial hit"),Block)) return false;
+    auto* Mesh = CastChecked<UProceduralMeshComponent>(Block->GetRootComponent());
+    const auto Profile = Mesh->GetCollisionProfileName();
+    TestEqual(TEXT("First hit identity"),Blocks->IdentityOf(*Planet,Block),One);
+    Observe(FVector::ZeroVector);
+    TestTrue(TEXT("Parked proxy is absent from hit, identity and placement queries"),
+        IsValid(Block) && !Hit(A) && !Blocks->IsPlacedBlock(Block,*Planet)
+        && !Blocks->IdentityOf(*Planet,Block).IsValid() && Mesh->GetCollisionEnabled()==ECollisionEnabled::NoCollision);
+    Observe(B.Center());
+    TestTrue(TEXT("Both objects reused at the new cell"),Hit(B)==Block && Block->GetRootComponent()==Mesh && !Hit(A));
+    TestTrue(TEXT("Material and collision restored"),Mesh->GetMaterial(0)==Blocks->SurfaceMaterial(Granite)
+        && Mesh->GetCollisionProfileName()==Profile && Mesh->GetCollisionEnabled()==ECollisionEnabled::QueryAndPhysics);
+    TestTrue(TEXT("Address and original ownership independent of actor reuse"),
+        Blocks->IdentityOf(*Planet,Block)==Two && Blocks->PieceAt(*Planet,A)==One && Blocks->PieceAt(*Planet,B)==Two);
+    TestFalse(TEXT("Stale identity cannot unload second piece"),Blocks->UnloadPlacement(*Planet,{B,{}},One));
+    TestTrue(TEXT("Unload second piece"),Blocks->UnloadPlacement(*Planet,{B,{}},Two));
+    Observe(A.Center());
+    TestTrue(TEXT("Old surface restored with original identity"),Hit(A)==Block && !Hit(B)
+        && Blocks->IdentityOf(*Planet,Block)==One && Mesh->GetMaterial(0)==Blocks->SurfaceMaterial(Sand));
+    Observe(FVector::ZeroVector);
+    Planet->Destroy();
+    TestTrue(TEXT("Planet destruction retires parked colliders"),!IsValid(Block) || Block->IsActorBeingDestroyed());
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectStreamTest, "Catalyst.Architect.Blocks.StreamedPages",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

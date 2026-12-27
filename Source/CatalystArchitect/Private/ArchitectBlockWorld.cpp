@@ -1379,11 +1379,54 @@ bool UArchitectBlockWorld::ActivateCell(AActor& Planet, const FTransform& Frame,
     FArchitectBrickMesh Brick;
     Brick.Center = Cell.Center();
     BuildCell(Brick, Cell, nullptr);
-    auto* Actor = SpawnPiece(Planet, Frame, Brick, Definition, Id, true);
-    if (!Actor) return false;
+    AActor* Actor = nullptr;
+    while (!State.IdleProxies.IsEmpty())
+    {
+        Actor = State.IdleProxies.Pop(EAllowShrinking::No).Get();
+        if (Actor) break;
+    }
+    if (Actor)
+    {
+        auto* Mesh = CastChecked<UProceduralMeshComponent>(Actor->GetRootComponent());
+        auto* Material = SurfaceMaterial(Definition);
+        if (!Material)
+        {
+            State.IdleProxies.Add(Actor);
+            return false;
+        }
+        // Same component and body setup, new exact curved cell. Replacing
+        // section zero synchronously recooks collision before admission.
+        Mesh->SetWorldLocationAndRotation(Frame.TransformPosition(Brick.Center), Frame.GetRotation(),
+            false, nullptr, ETeleportType::TeleportPhysics);
+        Brick.Write(*Mesh);
+        Mesh->SetMaterial(0,Material);
+        ++State.Reused;
+    }
+    else
+    {
+        Actor = SpawnPiece(Planet, Frame, Brick, Definition, Id, true);
+        if (!Actor) return false;
+        if (!State.Spawned) Planet.OnDestroyed.AddUniqueDynamic(this, &UArchitectBlockWorld::ReleasePlanetProxies);
+        ++State.Spawned;
+    }
+    State.ActiveProxies.Add(FObjectKey(Actor));
     State.Slots.Add(Target, Actor);
     AdmitPiece(State, *Actor, Target, Brick.Bounds, true);
     return true;
+}
+
+void UArchitectBlockWorld::ReleasePlanetProxies(AActor* Planet)
+{
+    if (auto* State = Planets.Find(FObjectKey(Planet)))
+    {
+        for (const auto& Key : State->ActiveProxies)
+            if (auto* Block = Cast<AActor>(Key.ResolveObjectPtr())) Block->Destroy();
+        for (const auto& Ref : State->IdleProxies)
+            if (auto* Block = Ref.Get()) Block->Destroy();
+        for (const auto& Ref : State->RetiringProxies)
+            if (auto* Block = Ref.Get()) Block->Destroy();
+        Planets.Remove(FObjectKey(Planet));
+    }
 }
 
 void UArchitectBlockWorld::ReleaseActor(AActor& Planet, const FArchitectBlockTarget& Target, AActor& Block)
@@ -1409,10 +1452,27 @@ void UArchitectBlockWorld::ReleaseActor(AActor& Planet, const FArchitectBlockTar
                 }
             });
         }
-        State->Placed.RemoveAll([&](const FPresentedBlock& Piece) { return Piece.Native.Get() == Block.GetRootComponent(); });
-        State->NumPresented = 0;
         PreparedTarget.Reset();
         PreparedMesh.Reset();
+        if (State->ActiveProxies.Remove(Key))
+        {
+            auto* Mesh = CastChecked<UProceduralMeshComponent>(Block.GetRootComponent());
+            if (State->IdleProxies.Num()+State->RetiringProxies.Num() < State->IdleLimit
+                && Mesh->GetAttachChildren().IsEmpty() && Block.GetOwner()==&Planet)
+            {
+                Block.Tags.Remove(TEXT("CatalystArchitectBlock"));
+                Block.Tags.Remove(TEXT("CatalystArchitectPlanetBrick"));
+                Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                State->RetiringProxies.Add(&Block);
+                return;
+            }
+            ++State->Destroyed;
+        }
+        else
+        {
+            State->Placed.RemoveAll([&](const FPresentedBlock& Piece) { return Piece.Native.Get() == Block.GetRootComponent(); });
+            State->NumPresented = 0;
+        }
     }
     Block.Destroy();
 }

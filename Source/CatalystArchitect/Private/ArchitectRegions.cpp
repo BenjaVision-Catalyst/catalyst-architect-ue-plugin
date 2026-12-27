@@ -16,6 +16,8 @@ constexpr double CollisionCm = 1500.;
 constexpr double DetailCm = 8000.;
 TAutoConsoleVariable<int32> TraceRegions(TEXT("Architect.TraceRegions"), 0,
     TEXT("Log game-thread region residency and mesh timings per pass."));
+TAutoConsoleVariable<int32> CollisionPoolLimit(TEXT("Architect.CollisionPoolLimit"), 512,
+    TEXT("Maximum idle ordinary cell colliders per planet in standalone play. Zero disables reuse."));
 
 // Bottom, top, then the four edges in the same order as BuildCell.
 // Resolution doubles at some layer boundaries: a parent has four top neighbours.
@@ -275,6 +277,19 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
     auto& Data = *State->Stored;
     const double Start = TraceRegions.GetValueOnGameThread() ? FPlatformTime::Seconds() : 0.;
     int32 Changes = 0;
+    // Do not retarget a component during the pass that removed its identity.
+    State->IdleLimit = GetWorld()->GetNetMode()==NM_Standalone
+        ? FMath::Clamp(CollisionPoolLimit.GetValueOnGameThread(),0,4096) : 0;
+    State->IdleProxies.Append(State->RetiringProxies);
+    State->RetiringProxies.Reset();
+    while (State->IdleProxies.Num() > State->IdleLimit)
+    {
+        if (auto* Actor = State->IdleProxies.Pop(EAllowShrinking::No).Get())
+        {
+            Actor->Destroy();
+            ++State->Destroyed;
+        }
+    }
     using EDetail = FArchitectRegions::EDetail;
     if (Data.Stream && Data.Stream->Deferred)
     {
@@ -359,7 +374,9 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
         Region.bResidencyDirty = false;
     }
     if (Start)
-        UE_LOG(LogTemp, Display, TEXT("Architect residency changed=%d ms=%.4f"), Changes, (FPlatformTime::Seconds()-Start)*1000.);
+        UE_LOG(LogTemp, Display, TEXT("Architect residency changed=%d ms=%.4f active=%d idle=%d spawned=%lld reused=%lld destroyed=%lld"),
+            Changes, (FPlatformTime::Seconds()-Start)*1000., State->ActiveProxies.Num(),
+            State->IdleProxies.Num()+State->RetiringProxies.Num(), State->Spawned, State->Reused, State->Destroyed);
     if (!Data.bChart && (Data.bChanged || (Data.Stream && Data.Stream->NeedsTick()))) Data.PresentNative(Planet);
     return true;
 }
@@ -1064,7 +1081,10 @@ FString FArchitectRegions::Stats() const
 FString UArchitectBlockWorld::RegionalStats(const AActor& Planet) const
 {
     const auto* State = Planets.Find(FObjectKey(&Planet));
-    return State && State->Stored ? State->Stored->Stats() : FString(TEXT("cells=0"));
+    if (!State || !State->Stored) return TEXT("cells=0");
+    return State->Stored->Stats() + FString::Printf(TEXT(" active=%d idle=%d spawned=%lld reused=%lld destroyed=%lld"),
+        State->ActiveProxies.Num(), State->IdleProxies.Num()+State->RetiringProxies.Num(),
+        State->Spawned, State->Reused, State->Destroyed);
 }
 
 TArray<FString> UArchitectBlockWorld::InspectRegions(AActor* Planet)

@@ -175,6 +175,8 @@ private:
     FName BlockCollisionProfile = TEXT("BlockAll");
 
     friend struct FArchitectRegions;
+    UFUNCTION()
+    void ReleasePlanetProxies(AActor* Planet);
     void ReleaseActor(AActor& Planet, const FArchitectBlockTarget& Target, AActor& Block);
     bool ActivateCell(AActor& Planet, const FTransform& Frame, const FArchitectCell& Cell, FName Definition, FGuid Id);
     struct FReservation
@@ -208,6 +210,14 @@ private:
         TMap<FObjectKey, FBox> BoundsByActor;
         TMap<FIntVector, TArray<TWeakObjectPtr<AActor>>> Nearby;
         TMap<FIntVector, TWeakObjectPtr<AArchitectBuildRegion>> Regions;
+
+        // Only transient, standalone, unfitted cell colliders participate.
+        // Accepted and Stored own identity independently of these handles.
+        TSet<FObjectKey> ActiveProxies;
+        TArray<TWeakObjectPtr<AActor>> IdleProxies;
+        TArray<TWeakObjectPtr<AActor>> RetiringProxies;
+        int32 IdleLimit = 0;
+        int64 Spawned = 0, Reused = 0, Destroyed = 0;
     };
 
     AActor* SpawnPiece(AActor& Planet, const FTransform& PlanetFrame, const FArchitectBrickMesh& Brick,
