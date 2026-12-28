@@ -240,17 +240,42 @@ void FArchitectRegions::Remove(const FCell& Cell)
     DirtyNeighbours(Cell);
 }
 
-void FArchitectRegions::DirtyNeighbours(const FCell& Cell)
+namespace
 {
-    bChanged = true;
+void VisitNeighbours(const FCell& Cell, TFunctionRef<void(const FCell&)> Visit)
+{
     for (int32 Side = 0; Side < 6; ++Side)
     {
         const int32 Split = Side == 1 ? SplitCount(Cell) : 1;
         for (int32 X = 0; X < Split; ++X)
             for (int32 Y = 0; Y < Split; ++Y)
-                if (const auto* Other = Cells.Find(Neighbour(Cell, Side, X, Y)))
-                    Regions.FindChecked(Other->Key).bDirty = true;
+                Visit(Neighbour(Cell, Side, X, Y));
     }
+}
+}
+
+void FArchitectRegions::DirtyNeighbours(const FCell& Cell)
+{
+    bChanged = true;
+    VisitNeighbours(Cell, [&](const FCell& Adjacent)
+    {
+        if (const auto* Other = Cells.Find(Adjacent)) Regions.FindChecked(Other->Key).bDirty = true;
+    });
+}
+
+void UArchitectBlockWorld::SynchronizeEditedFaces(AActor& Planet, const FArchitectBlockTarget& Target)
+{
+    auto* State = Planets.Find(FObjectKey(&Planet));
+    if (!State || !State->Stored || !State->Stored->Stream || Target.GridId().IsValid()) return;
+    auto& Data = *State->Stored;
+    const auto Page = BatchKey(RegionKey(Target.Cell.Center()));
+    VisitNeighbours(Target.Cell, [&](const FCell& Adjacent)
+    {
+        const auto* Other = Data.Cells.Find(Adjacent);
+        if (!Other || BatchKey(Other->Key) == Page) return;
+        Data.Stream->Edited.Add(Page);
+        Data.Stream->Edited.Add(BatchKey(Other->Key));
+    });
 }
 
 bool UArchitectBlockWorld::TrackCell(AActor& Planet, const FCell& Cell, FName Definition, const FGuid& Id)

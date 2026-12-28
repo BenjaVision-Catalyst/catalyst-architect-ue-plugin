@@ -30,6 +30,11 @@ struct FArchitectPageStream
     };
 
     TMap<FIntVector, FTarget> Targets;
+    // Only live seam edits participate. Initial checkout and movement keep
+    // their normal independent page scheduling and residency budgets.
+    TSet<FIntVector> Edited;
+    TMap<FIntVector, TUniquePtr<FResult>> Staged;
+    bool CanPublishEdits() const;
     TArray<FJob> Jobs;
     TArray<FVector> Priorities;
     TArray<FIntVector> Order;

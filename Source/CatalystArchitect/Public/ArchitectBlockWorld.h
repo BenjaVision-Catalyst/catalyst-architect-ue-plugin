@@ -157,6 +157,8 @@ public:
     void EnableRegionStreaming(AActor& Planet);
     void SetSurfaceRuns(AActor& Planet, FIntVector Parent, TArray<FArchitectSurfaceRun> Runs);
     bool UnloadPlacement(AActor& Planet, const FArchitectBlockTarget& Target, FGuid Id);
+    /** After a confirmed live edit, publish both sides of each affected seam together. */
+    void SynchronizeEditedFaces(AActor& Planet, const FArchitectBlockTarget& Target);
     bool SetPlacementOrder(AActor& Planet, const FArchitectBlockTarget& Target, FGuid Id, int32 Order);
     FString RegionalStats(const AActor& Planet) const;
     /** Read-only diagnostics for editor verification, including cells without actors. */

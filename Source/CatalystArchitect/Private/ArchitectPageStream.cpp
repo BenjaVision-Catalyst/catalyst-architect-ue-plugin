@@ -68,6 +68,28 @@ void FArchitectRegions::FBatch::ReleaseSource()
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSeamTest, "Catalyst.Architect.Stream.EditedSeam",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FArchitectSeamTest::RunTest(const FString&)
+{
+    FArchitectPageStream Stream;
+    const FIntVector A(-20,21,31), B(-19,21,31);
+    Stream.Edited.Add(A);
+    Stream.Edited.Add(B);
+    Stream.Targets.Add(A);
+    Stream.Targets.Add(B);
+    Stream.Targets.Add(FIntVector::ZeroValue);
+    Stream.Staged.Add(B,MakeUnique<FArchitectPageStream::FResult>());
+    TestFalse(TEXT("One side cannot publish"), Stream.CanPublishEdits());
+    Stream.Staged.Add(A,MakeUnique<FArchitectPageStream::FResult>());
+    TestTrue(TEXT("Unrelated page is independent"), Stream.CanPublishEdits());
+    Stream.Staged.Remove(B);
+    TestFalse(TEXT("Superseded side blocks publication"), Stream.CanPublishEdits());
+    Stream.Targets.Remove(B);
+    TestTrue(TEXT("Deleting the last block needs no mesh"), Stream.CanPublishEdits());
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectRetireSourceTest, "Catalyst.Architect.Stream.Release",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FArchitectRetireSourceTest::RunTest(const FString&)
@@ -314,6 +336,16 @@ bool FArchitectPageStream::NeedsTick() const
         SectionLimit != FMath::Max(1,MaxSections.GetValueOnGameThread());
 }
 
+bool FArchitectPageStream::CanPublishEdits() const
+{
+    for (const auto& K : Edited)
+    {
+        const auto* T = Targets.Find(K);
+        if (T && T->bDirty && !Staged.Contains(K)) return false;
+    }
+    return true;
+}
+
 void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
 {
     TRACE_CPUPROFILER_EVENT_SCOPE(Architect_StreamPages);
@@ -372,6 +404,15 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
                 }
             }
         }
+        for (auto It = Staged.CreateIterator(); It; ++It)
+        {
+            const auto* New = Next.Find(It.Key());
+            if (!New || New->Serial != Targets.FindChecked(It.Key()).Serial)
+            {
+                It.RemoveCurrent();
+                ++Stale;
+            }
+        }
         Targets = MoveTemp(Next);
         Targets.GenerateKeyArray(Order);
         Order.Sort([&](const auto& A, const auto& B)
@@ -384,11 +425,13 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
     // Consume at most two results. Account for the replacement before
     // installation so a newly loaded near page can displace an older far one.
     TArray<TPair<FIntVector,TUniquePtr<FResult>>> Ready;
-    for (int32 I = Jobs.Num()-1; I >= 0 && Ready.Num() < MaxPerFrame; --I)
+    int32 Consumed = 0;
+    for (int32 I = Jobs.Num()-1; I >= 0 && Consumed < MaxPerFrame; --I)
     {
         auto& Job = Jobs[I];
         if (!Job.Work.IsReady()) continue;
         auto Result = Job.Work.Consume();
+        ++Consumed;
         auto* T = Targets.Find(Job.Key);
         if (T && T->Serial == Job.Serial)
         {
@@ -398,7 +441,8 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
             Misses += !Result->bHit;
             Writes += Result->bSaved;
             PeakBuildMs = FMath::Max(PeakBuildMs,Result->BuildMs);
-            Ready.Emplace(Job.Key,MoveTemp(Result));
+            if (Edited.Contains(Job.Key)) Staged.Add(Job.Key,MoveTemp(Result));
+            else Ready.Emplace(Job.Key,MoveTemp(Result));
         }
         else ++Stale;
         Jobs.RemoveAtSwap(I);
@@ -423,11 +467,28 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         Corners -= T.Corners;
         Sections -= T.Sections;
     }
+    // Each page culls faces against its neighbours. Putting just one new
+    // page on screen can remove the old face before the new face exists.
+    // Keep the installed editions (including a page becoming empty) until
+    // all required snapshots can be presented in this game frame.
+    // If travel removes a page from admission, it must not keep local edits
+    // waiting for a job the scheduler cannot start. Keep at most MaxJobs
+    // additional native sources, matching the ordinary staging budget.
+    int32 Extra = 0;
+    for (auto It = Edited.CreateIterator(); It; ++It)
+    {
+        const auto* T = Targets.Find(*It);
+        if (!T || T->bSelected) continue;
+        if (bNativeHierarchy && !T->bLimited && Extra < MaxJobs) { ++Extra; continue; }
+        Staged.Remove(*It);
+        It.RemoveCurrent();
+    }
     int32 Staging = 0;
     bool bWaiting = false;
     for (auto It = Data.Batches.CreateIterator(); It; ++It)
     {
         auto* T = Targets.Find(It.Key());
+        if (Edited.Contains(It.Key())) continue;
         if (T && T->bSelected)
         {
             T->bLimited = false;
@@ -468,6 +529,28 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         It.RemoveCurrent();
         ++Evictions;
     }
+    // Reserve all staging slots together before spending any on unrelated
+    // completions. Ordinary non-native eviction has no visible distant page.
+    int32 Required = 0;
+    for (const auto& Pair : Staged)
+        if (bNativeHierarchy && !Targets.FindChecked(Pair.Key).bSelected) ++Required;
+    if (!Edited.IsEmpty() && CanPublishEdits() && Staging+Required <= MaxJobs)
+    {
+        UE_LOG(LogTemp, Verbose, TEXT("Architect seam publish pages=%d ready=%d"),Edited.Num(),Staged.Num());
+        for (const auto& K : Edited)
+        {
+            if (Targets.Contains(K)) continue;
+            if (auto* B = Data.Batches.Find(K))
+            {
+                if (auto* Mesh = B->Mesh.Get()) Mesh->DestroyComponent();
+                Data.Batches.Remove(K);
+                ++Evictions;
+            }
+        }
+        for (auto& Pair : Staged) Ready.EmplaceAt(0,Pair.Key,MoveTemp(Pair.Value));
+        Edited.Reset();
+        Staged.Reset();
+    }
     for (auto& Pair : Ready)
     {
         auto& T = Targets.FindChecked(Pair.Key);
@@ -490,12 +573,12 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         T.bDirty = false;
     }
     int32 Started = 0;
-    bPending = !Jobs.IsEmpty() || bWaiting;
+    bPending = !Jobs.IsEmpty() || bWaiting || !Edited.IsEmpty();
     const double Until = FPlatformTime::Seconds()+.001;
     for (const auto& K : Order)
     {
         auto& T = Targets.FindChecked(K);
-        if (!T.bDirty) continue;
+        if (!T.bDirty || Staged.Contains(K)) continue;
         if (!T.bSelected && (!bNativeHierarchy || T.bLimited || Staging+Jobs.Num()>=MaxJobs)) continue;
         bPending = true;
         if (Started >= MaxPerFrame || Jobs.Num() >= MaxJobs || FPlatformTime::Seconds() > Until) break;
