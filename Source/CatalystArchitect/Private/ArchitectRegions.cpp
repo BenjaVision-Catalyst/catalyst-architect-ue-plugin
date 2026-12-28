@@ -750,7 +750,7 @@ void FArchitectRegions::FBatch::PresentBody(const FTransform& Frame, bool bRebui
 {
     // Small coordinates for Nanite quantization. A view change never enters
     // this coordinate frame, even for tilted or nested grids.
-    if (bRebuild && !bRestoreSource) BodyPivot = Positions[0];
+    if (bRebuild) BodyPivot = Positions[0];
     Pose = FTransform(BodyPivot) * Frame;
     bUpload = bRebuild;
     if (!bUpload) return;
@@ -901,6 +901,17 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             ++Built;
         }
         auto* Mesh = R.Mesh.Get();
+        if (R.bRootOnly && R.bBodySpace)
+        {
+            // Chart motion changes only the transform and shader packet.
+            // The source was released after the native proxy was verified.
+            if (Mesh)
+            {
+                R.PresentBody(Frame,false);
+                Mesh->SetWorldTransform(R.Pose);
+            }
+            continue;
+        }
         if (R.Positions.IsEmpty())
         {
             if (Mesh) Mesh->DestroyComponent();
@@ -1035,10 +1046,7 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
         }
         else Mesh->ComponentTags.Remove(TEXT("ArchitectBodySpace"));
         if (!Mesh->IsRegistered()) Mesh->RegisterComponent();
-        if (Presentation && Presentation->OnUpload &&
-            !(R.bRestoreSource && R.bBodySpace && Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady"))))
-            Presentation->OnUpload(*Mesh);
-        R.bRestoreSource = false;
+        if (Presentation && Presentation->OnUpload) Presentation->OnUpload(*Mesh);
     }
     if (Start)
         UE_LOG(LogTemp, Display, TEXT("Architect presentation rebuilt=%d buildMs=%.4f totalMs=%.4f projectMs=%.4f reused=%d uploads=%d"),
@@ -1069,7 +1077,8 @@ FString FArchitectRegions::Stats() const
         const auto& R = Pair.Value;
         for (const auto& S : R.Sections) Triangles += S.Indices.Num() / 3;
         Meshes += R.Mesh.IsValid();
-        Sections += R.Sections.Num();
+        Sections += R.bRootOnly ? R.InstalledSections : R.Sections.Num();
+        if (R.bRootOnly) Triangles += R.InstalledTriangles;
         Exposed += R.Exposed;
         Quads += R.Quads;
     }

@@ -65,8 +65,11 @@ struct FArchitectRegions
         bool bDistant = false;
         bool bUpload = false;
         bool bRootOnly = false;
+        // Logical counts survive release of the CPU mesh. The transform
+        // anchor and material sections installed by the renderer stay live.
+        int32 InstalledSections = 0, InstalledTriangles = 0;
+        void ReleaseSource();
         bool bBodySpace = false;
-        bool bRestoreSource = false;
         FVector BodyPivot = FVector::ZeroVector;
         FBlake3Hash SurfaceKey;
         void PresentBody(const FTransform& Frame, bool bRebuild);

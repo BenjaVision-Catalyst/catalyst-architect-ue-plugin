@@ -7,6 +7,9 @@
 #include "Misc/Paths.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
 
 namespace
 {
@@ -42,6 +45,53 @@ bool ReadArray(FMemoryReader& Reader, TArray<T>& Values)
     return !Reader.IsError();
 }
 }
+
+void FArchitectRegions::FBatch::ReleaseSource()
+{
+    check(!bRootOnly);
+    InstalledSections = Sections.Num();
+    InstalledTriangles = 0;
+    for (const auto& Section : Sections) InstalledTriangles += Section.Indices.Num()/3;
+    Sections.Empty();
+    Projected.Empty();
+    // Body-space presentation needs only the pivot after registration.
+    // The CPU projector still needs its original position samples.
+    if (bBodySpace)
+    {
+        Positions.Empty();
+        Samples.Empty();
+        Between.Empty();
+        Uploaded.Empty();
+        bUpload = false;
+    }
+    bRootOnly = true;
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectRetireSourceTest, "Catalyst.Architect.Stream.Release",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FArchitectRetireSourceTest::RunTest(const FString&)
+{
+    FArchitectRegions::FBatch B;
+    B.Children.Add(FIntVector(1,2,-3));
+    B.Positions.Add(FVector(3400.,8500.,-8000.));
+    B.Sections.AddDefaulted_GetRef().Indices = {0,1,2};
+    B.bBodySpace = true;
+    B.PresentBody(FTransform::Identity,true);
+    const auto Before = B.Pose;
+    B.ReleaseSource();
+    B.PresentBody(FTransform::Identity,false);
+    TestTrue(TEXT("Body-space anchor survives"), B.bRootOnly && B.Pose.Equals(Before) && !B.bUpload);
+    TestTrue(TEXT("Released all vertex arrays"), B.Positions.IsEmpty() && B.Projected.IsEmpty() &&
+        B.Sections.IsEmpty() && B.Uploaded.IsEmpty());
+    TestTrue(TEXT("Logical counts preserved"), B.InstalledSections==1 && B.InstalledTriangles==1 && B.Children.Num()==1);
+    FArchitectRegions::FBatch CPU;
+    CPU.Positions.Add(FVector::UpVector);
+    CPU.ReleaseSource();
+    TestEqual(TEXT("Non-anchored reprojection keeps samples"),CPU.Positions.Num(),1);
+    return !HasAnyErrors();
+}
+#endif
 
 int32 FArchitectRegions::FBatch::Corners() const
 {
@@ -358,6 +408,15 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
     for (const auto& K : Order)
     {
         auto& T = Targets.FindChecked(K);
+        // A body-space anchor already has full native geometry. Don't spend
+        // a source slot (or hit disk) just because the camera moved closer.
+        if (const auto* B = Data.Batches.Find(K); B && B->bRootOnly && B->bBodySpace)
+        {
+            const bool bInstalled = bNativeHierarchy && B->Mesh.IsValid() &&
+                B->Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady"));
+            if (!bInstalled) T.bDirty = true;
+            else if (!T.bDirty) { T.bSelected = false; continue; }
+        }
         T.bSelected = Pages > 0 && T.Corners <= Corners && T.Sections <= Sections;
         if (!T.bSelected) { ++Deferred; continue; }
         --Pages;
@@ -383,12 +442,10 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
             auto* Mesh = B.Mesh.Get();
             if (!T->bDirty && Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady")))
             {
-                // Keep the original position samples for verified reprojection,
-                // and the registered component as the native mesh's parent.
+                // Only retire an installed page. Preserve its registered
+                // transform anchor, identity and separately owned colliders.
                 Mesh->ClearAllMeshSections();
-                B.Sections.Empty();
-                B.Projected.Empty();
-                B.bRootOnly = true;
+                B.ReleaseSource();
                 ++Evictions;
                 continue;
             }
@@ -398,7 +455,13 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
                 bWaiting = true;
                 continue;
             }
+            // Do not turn an encoding/admission failure into a visible hole.
+            // Charge this procedural source against staging and stop further
+            // admissions at the limit. A successful retry releases it.
             T->bLimited = true;
+            ++Staging;
+            bWaiting = true;
+            continue;
         }
         if (auto* Mesh = It.Value().Mesh.Get()) Mesh->DestroyComponent();
         if (T) T->bDirty = true;
@@ -412,18 +475,12 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         if (!T.bSelected) { ++Staging; bWaiting=true; }
         auto& B = Data.Batches.FindOrAdd(Pair.Key);
         if (bNativeHierarchy && B.bBodySpace && B.Mesh.IsValid() && !B.bDirty &&
+            (!B.bRootOnly || B.Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady"))) &&
             B.SurfaceKey == Pair.Value->Batch.SurfaceKey)
         {
             // An exact checkout may replace a run. Preserve the component,
             // its installed hierarchy and any in-flight work for this key.
             B.Children = MoveTemp(Pair.Value->Batch.Children);
-            if (B.bRootOnly && T.bSelected)
-            {
-                B.Sections = MoveTemp(Pair.Value->Batch.Sections);
-                B.Positions = MoveTemp(Pair.Value->Batch.Positions);
-                B.bRootOnly = false;
-                B.bRestoreSource = B.bDirty = true;
-            }
             T.bDirty = false;
             continue;
         }
