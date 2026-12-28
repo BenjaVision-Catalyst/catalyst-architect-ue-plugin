@@ -12,6 +12,9 @@
 #include "MeshQueries.h"
 #include "Operations/MeshBoolean.h"
 #include "Operations/MeshPlaneCut.h"
+#include "Generators/SphereGenerator.h"
+#include "Generators/SweepGenerator.h"
+#include "MeshBoundaryLoops.h"
 #include "ConstrainedDelaunay2.h"
 #include "ProceduralMeshComponent.h"
 #include "Selections/MeshConnectedComponents.h"
@@ -509,7 +512,8 @@ void CaptureEdges(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid)
 
 constexpr int32 SphereSkinGroup = 1;
 
-void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid, const FVector* SphereOrigin)
+void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid, const FVector* SphereOrigin,
+    const FArchitectCut* Round = nullptr, TConstArrayView<int8> Sources = {})
 {
     const FVector Center = Brick.Center;
     Brick = FArchitectBrickMesh();
@@ -523,6 +527,34 @@ void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid, const FVec
         const FVector Up = -BrickNormal(A, B, C);
         const FVector Basis = FMath::Abs(Up.Z) > .7 ? FVector::ForwardVector : FVector::UpVector;
         const FVector U = FVector::CrossProduct(Basis, Up).GetSafeNormal();
+        if (Round && Sources.IsValidIndex(Id) && Sources[Id]==1)
+        {
+            // Keep one texture frame across the entire new face. The
+            // per-triangle basis used by flat caps stripes curved cuts.
+            const int32 Start = Brick.Vertices.Num();
+            Brick.Triangle(A,B,C,U,FVector::CrossProduct(Up,U),Center);
+            const FVector Pole = Round->Closest(FVector::ZeroVector)-Round->Origin;
+            const FVector Ref = Round->Radial(Pole).GetSafeNormal();
+            FVector Along = Round->Axis, Across;
+            if (Along.IsZero()) Ref.FindBestAxisVectors(Along,Across);
+            Across = Along.Cross(Ref).GetSafeNormal();
+            double First = 0.;
+            for (int32 K=Start; K<Brick.Vertices.Num(); ++K)
+            {
+                const FVector Delta = Brick.Vertices[K]-Round->Origin;
+                const FVector Radial = Round->Radial(Delta).GetSafeNormal();
+                double Theta = FMath::Atan2(Radial.Dot(Across),Radial.Dot(Ref));
+                if (K==Start) First=Theta;
+                else Theta=First+FMath::UnwindRadians(Theta-First);
+                const double R=FMath::Abs(Round->Radius);
+                const double V = Round->Axis.IsZero() ? R*FMath::Asin(Radial.Dot(Along)) : Delta.Dot(Along);
+                Brick.UV[K] = FVector2D(Theta*R,V)*.01;
+                Brick.Normals[K] = Radial*FMath::Sign(Round->Radius);
+                const FVector Tangent = Along.Cross(Radial).GetSafeNormal();
+                Brick.Tangents[K] = FProcMeshTangent(Tangent.IsZero() ? Across : Tangent, Round->Radius<0.);
+            }
+            continue;
+        }
         const bool bSkin = SphereOrigin && Solid.GetTriangleGroup(Id) == SphereSkinGroup;
         Brick.Triangle(A, B, C, U, FVector::CrossProduct(Up, U), Center, bSkin ? SphereOrigin : nullptr);
     }
@@ -743,9 +775,158 @@ FGuid UArchitectBlockWorld::IdentityOf(const AActor& Planet, const AActor* Block
     return Record ? Record->Id : FGuid();
 }
 
-static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FPlane& Local)
+// A projected cylinder triangle can collapse to a line. Include the
+// closest points along edges as well as face interiors in that case.
+static double NearestSquared(FVector A, FVector B, FVector C)
 {
-    if (!Local.GetNormal().IsNormalized() || !FMath::IsFinite(Local.W)) return false;
+    const FVector O = FVector::ZeroVector;
+    if ((B-A).Cross(C-A).SizeSquared()>1.e-14)
+        return FMath::ClosestPointOnTriangleToPoint(O,A,B,C).SizeSquared();
+    return FMath::Min3(FMath::PointDistToSegmentSquared(O,A,B), FMath::PointDistToSegmentSquared(O,B,C),
+        FMath::PointDistToSegmentSquared(O,C,A));
+}
+
+static FVector2D RoundRange(double Nearest, double Furthest, double Radius)
+{
+    const double Low = FMath::Sqrt(Nearest)-FMath::Abs(Radius);
+    const double High = FMath::Sqrt(Furthest)-FMath::Abs(Radius);
+    return Radius>0. ? FVector2D(Low,High) : FVector2D(-High,-Low);
+}
+
+FVector2D FArchitectCut::BoxRange(FVector Center, FQuat Rotation, FVector Half) const
+{
+    if (!Radius)
+    {
+        const double R = Rotation.UnrotateVector(Axis).GetAbs().Dot(Half);
+        return {Distance(Center)-R,Distance(Center)+R};
+    }
+    const FVector Delta = Center-Origin;
+    double NearSq = Rotation.UnrotateVector(Delta).GetAbs().ComponentMax(Half).Equals(Half) ? 0. : DBL_MAX;
+    double FarSq = 0.;
+    FVector Points[8];
+    for (int32 I=0; I<8; ++I)
+    {
+        const FVector Corner((I&1)?Half.X:-Half.X,(I&2)?Half.Y:-Half.Y,(I&4)?Half.Z:-Half.Z);
+        Points[I] = Radial(Delta+Rotation.RotateVector(Corner));
+        FarSq = FMath::Max(FarSq,Points[I].SizeSquared());
+    }
+    for (int32 I : {1,2,4})
+    {
+        const int32 J = I==4 ? 1 : I*2;
+        const int32 K = 7-I-J;
+        for (int32 V : {0,I})
+            NearSq = FMath::Min3(NearSq,NearestSquared(Points[V],Points[V+J],Points[V+K]),
+                NearestSquared(Points[V+J+K],Points[V+J],Points[V+K]));
+    }
+    return RoundRange(NearSq,FarSq,Radius);
+}
+
+FVector2D FArchitectCut::MeshRange(const FProcMeshSection& Section) const
+{
+    double Low = DBL_MAX, High = -DBL_MAX;
+    if (!Radius)
+    {
+        for (const auto& Vertex : Section.ProcVertexBuffer)
+        {
+            const double D = Distance(Vertex.Position);
+            Low = FMath::Min(Low,D);
+            High = FMath::Max(High,D);
+        }
+        return {Low,High};
+    }
+    const auto At = [&](int32 I){ return Radial(Section.ProcVertexBuffer[Section.ProcIndexBuffer[I]].Position-Origin); };
+    for (int32 I=0; I<Section.ProcIndexBuffer.Num(); I+=3)
+    {
+        const FVector A=At(I), B=At(I+1), C=At(I+2);
+        Low = FMath::Min(Low,NearestSquared(A,B,C));
+        High = FMath::Max(High,FMath::Max3(A.SizeSquared(),B.SizeSquared(),C.SizeSquared()));
+    }
+    // An enclosed sphere may not touch any triangle. Never classify it
+    // as a whole release from vertex signs alone.
+    if (Axis.IsZero() && Section.SectionLocalBox.IsInsideOrOn(Origin))
+        Low=0.;
+    return RoundRange(Low,High,Radius);
+}
+
+static bool RoundBoolean(FDynamicMesh3& Input, const FArchitectCut& Local, TArray<int8>* Sources = nullptr)
+{
+    const bool bPatch = Sources==nullptr;
+    const double R = FMath::Abs(Local.Radius);
+    // Match the sphere grid's chord tolerance. Keep a common azimuth on
+    // neighbouring blocks so the shared boundary has identical vertices.
+    const int32 Sides = FMath::Clamp(FMath::CeilToInt(UE_DOUBLE_PI*FMath::Sqrt(R/SphereToleranceCm)),32,768);
+    FDynamicMesh3 Tool;
+    if (Local.Axis.IsZero())
+    {
+        FSphereGenerator Sphere;
+        Sphere.Radius=R;
+        Sphere.NumTheta=Sides;
+        Sphere.NumPhi=(Sides+1)/2+1;
+        Sphere.Generate();
+        Tool.Copy(&Sphere);
+        for (int32 V : Tool.VertexIndicesItr()) Tool.SetVertex(V, Local.Origin+Tool.GetVertex(V));
+    }
+    else
+    {
+        // Cap the boolean operand strictly beyond the entire solid.
+        double Extent=0.;
+        for (int32 V : Input.VertexIndicesItr())
+            Extent=FMath::Max(Extent,FMath::Abs((Input.GetVertex(V)-Local.Origin).Dot(Local.Axis)));
+        FCylinderGenerator Cylinder;
+        Cylinder.AngleSamples=Sides;
+        Cylinder.bCapped=true;
+        Cylinder.Height=2.*(Extent+10.);
+        Cylinder.Radius[0]=Cylinder.Radius[1]=R;
+        Cylinder.Generate();
+        Tool.Copy(&Cylinder);
+        const FQuat Q = FRotationMatrix::MakeFromZ(Local.Axis).ToQuat();
+        for (int32 V : Tool.VertexIndicesItr())
+            Tool.SetVertex(V,Local.Origin+Q.RotateVector(Tool.GetVertex(V)-FVector(0,0,.5*Cylinder.Height)));
+    }
+    if (!Tool.IsClosed()) return false;
+    Tool.DiscardAttributes();
+    Tool.DiscardTriangleGroups();
+    using Op = FMeshBoolean::EBooleanOp;
+    const Op Mode = bPatch ? (Local.Radius<0. ? Op::TrimOutside : Op::TrimInside)
+                           : (Local.Radius<0. ? Op::Difference : Op::Intersect);
+    for (double Tolerance : {double(FMathf::ZeroTolerance),1.e-8,1.e-5})
+    {
+        FDynamicMesh3 Result;
+        FMeshBoolean Cut(&Input,&Tool,&Result,Mode);
+        Cut.SnapTolerance=Tolerance;
+        if (Sources) Cut.TrackPerTriangleSourceMesh.Emplace();
+        if (!Cut.Compute() || !Result.TriangleCount() || (!bPatch && !Result.IsClosed())) continue;
+        if (!bPatch && FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Input).X)
+            - FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Result).X) < 1.e-6) return false;
+        if (Sources) *Sources = MoveTemp(*Cut.TrackPerTriangleSourceMesh);
+        Input=MoveTemp(Result);
+        return true;
+    }
+    return false;
+}
+
+bool FArchitectCut::ClipPatch(const FProcMeshSection& Section, const TSet<int32>& Triangles,
+    TArray<TArray<FVector>>& Loops) const
+{
+    if (!IsValid() || !Radius) return false;
+    const TArray<int32> Faces = Triangles.Array();
+    auto Patch = WeldTriangles(Faces.Num()*3,[&](int32 I)
+    {
+        return Section.ProcVertexBuffer[Section.ProcIndexBuffer[3*Faces[I/3]+I%3]].Position;
+    });
+    if (!RoundBoolean(Patch,*this)) return false;
+    FMeshBoundaryLoops Boundary(&Patch);
+    for (const FEdgeLoop& Loop : Boundary.Loops)
+    {
+        auto& Points=Loops.AddDefaulted_GetRef();
+        for (int32 V : Loop.Vertices) Points.Add(Patch.GetVertex(V));
+    }
+    return Loops.Num()>0;
+}
+
+static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FArchitectCut& Local)
+{
+    if (!Local.IsValid()) return false;
     auto Solid = WeldTriangles(Brick.Indices.Num(), [&](int32 I) { return Brick.Vertices[Brick.Indices[I]]; });
     if (!Solid.IsClosed() || !Solid.TriangleCount()) return false;
     const bool bSphere = Target.CellGrid && Target.CellGrid->bSphere;
@@ -760,19 +941,26 @@ static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
                 Solid.SetTriangleGroup(I, SphereSkinGroup);
         }
     }
-    FMeshPlaneCut Cut(&Solid, Local.GetNormal()*Local.W, Local.GetNormal());
-    if (!Cut.Cut() || !Solid.TriangleCount()) return false;
-    if (!Solid.IsClosed())
-        Cut.HoleFill(ConstrainedDelaunayTriangulate<double>, false, 0);
+    TArray<int8> Sources;
+    if (Local.Radius)
+    {
+        if (!RoundBoolean(Solid,Local,&Sources)) return false;
+    }
+    else
+    {
+        FMeshPlaneCut Cut(&Solid, Local.Origin, Local.Axis);
+        if (!Cut.Cut() || !Solid.TriangleCount()) return false;
+        if (!Solid.IsClosed()) Cut.HoleFill(ConstrainedDelaunayTriangulate<double>, false, 0);
+    }
     if (!Solid.IsClosed() || FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Solid).X) < 1.e-6) return false;
-    WriteCut(Brick, Solid, bSphere ? &Origin : nullptr);
+    WriteCut(Brick, Solid, bSphere ? &Origin : nullptr, &Local, Sources);
     CaptureEdges(Brick, Solid);
     Brick.bFitted = true;
     return true;
 }
 
 TSharedPtr<FArchitectBrickMesh> UArchitectBlockWorld::PrepareTrim(const AActor& Planet,
-    const FArchitectBlockTarget& Target, FGuid Id, const FPlane& LocalCut) const
+    const FArchitectBlockTarget& Target, FGuid Id, const FArchitectCut& LocalCut) const
 {
     const auto* State = Planets.Find(FObjectKey(&Planet));
     const auto* Record = State ? State->Accepted.Find(Target) : nullptr;
@@ -812,7 +1000,7 @@ bool UArchitectBlockWorld::InstallTrim(AActor& Planet, const FTransform& Frame, 
 }
 
 bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Frame,
-    const FArchitectBlockTarget& Target, FName Definition, FGuid Id, TConstArrayView<FPlane> LocalCuts)
+    const FArchitectBlockTarget& Target, FName Definition, FGuid Id, TConstArrayView<FArchitectCut> LocalCuts)
 {
     auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
     if (!Id.IsValid() || State.Accepted.Contains(Target)) return false;
@@ -834,7 +1022,7 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
     if (!Actor && bNeedsFit)
     {
         if (!Prepare(Planet, Frame, Target)) return false;
-        for (const FPlane& Plane : LocalCuts)
+        for (const FArchitectCut& Plane : LocalCuts)
         {
             if (!TrimBrick(*PreparedMesh, Target, Plane))
             {
