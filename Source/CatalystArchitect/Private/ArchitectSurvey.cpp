@@ -697,7 +697,7 @@ int32 FArchitectSurveySession::Deploy(const FArchitectSurveyShot& Shot, const FH
         return 0;
     }
     FArchitectSurveyProjection Projection{Shot.Id, PlanetFrame.InverseTransformPosition(Mount.ImpactPoint),
-        PlanetFrame.InverseTransformVectorNoScale(Mount.ImpactNormal).GetSafeNormal(), {}, MountPiece};
+        PlanetFrame.InverseTransformVectorNoScale(Mount.ImpactNormal).GetSafeNormal(), {}, MountPiece, Shot.OptimalRangeCm};
     const int32 Count = Locked.RemoveAll([&](const FArchitectSurveySetGuide& Guide)
     {
         if (!Shot.GuideIds.Contains(Guide.Id))

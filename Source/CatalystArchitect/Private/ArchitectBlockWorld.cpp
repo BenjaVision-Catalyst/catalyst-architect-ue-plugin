@@ -11,6 +11,8 @@
 #include "Materials/MaterialInterface.h"
 #include "MeshQueries.h"
 #include "Operations/MeshBoolean.h"
+#include "Operations/MeshPlaneCut.h"
+#include "ConstrainedDelaunay2.h"
 #include "ProceduralMeshComponent.h"
 #include "Selections/MeshConnectedComponents.h"
 #if WITH_DEV_AUTOMATION_TESTS
@@ -741,8 +743,76 @@ FGuid UArchitectBlockWorld::IdentityOf(const AActor& Planet, const AActor* Block
     return Record ? Record->Id : FGuid();
 }
 
+static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FPlane& Local)
+{
+    if (!Local.GetNormal().IsNormalized() || !FMath::IsFinite(Local.W)) return false;
+    auto Solid = WeldTriangles(Brick.Indices.Num(), [&](int32 I) { return Brick.Vertices[Brick.Indices[I]]; });
+    if (!Solid.IsClosed() || !Solid.TriangleCount()) return false;
+    const bool bSphere = Target.CellGrid && Target.CellGrid->bSphere;
+    const FVector Origin = bSphere ? Target.CellGrid->Point(FVector::ZeroVector) : FVector::ZeroVector;
+    if (bSphere)
+    {
+        Solid.EnableTriangleGroups();
+        for (int32 I : Solid.TriangleIndicesItr())
+        {
+            const int32 K = 3*I;
+            if (I < Brick.SkinTriangles || !Brick.Normals[Brick.Indices[K]].Equals(Brick.Normals[Brick.Indices[K+1]],1.e-8))
+                Solid.SetTriangleGroup(I, SphereSkinGroup);
+        }
+    }
+    FMeshPlaneCut Cut(&Solid, Local.GetNormal()*Local.W, Local.GetNormal());
+    if (!Cut.Cut() || !Solid.TriangleCount()) return false;
+    if (!Solid.IsClosed())
+        Cut.HoleFill(ConstrainedDelaunayTriangulate<double>, false, 0);
+    if (!Solid.IsClosed() || FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Solid).X) < 1.e-6) return false;
+    WriteCut(Brick, Solid, bSphere ? &Origin : nullptr);
+    CaptureEdges(Brick, Solid);
+    Brick.bFitted = true;
+    return true;
+}
+
+TSharedPtr<FArchitectBrickMesh> UArchitectBlockWorld::PrepareTrim(const AActor& Planet,
+    const FArchitectBlockTarget& Target, FGuid Id, const FPlane& LocalCut) const
+{
+    const auto* State = Planets.Find(FObjectKey(&Planet));
+    const auto* Record = State ? State->Accepted.Find(Target) : nullptr;
+    if (!Record || Record->Id != Id) return {};
+    auto* Actor = State->Slots.FindRef(Target).Get();
+    auto* Mesh = Actor ? Cast<UProceduralMeshComponent>(Actor->GetRootComponent()) : nullptr;
+    const auto* Section = Mesh ? Mesh->GetProcMeshSection(0) : nullptr;
+    if (!Section) return {};
+    auto Result = MakeShared<FArchitectBrickMesh>();
+    Result->Center = Target.Center();
+    for (const auto& Vertex : Section->ProcVertexBuffer)
+    {
+        Result->Vertices.Add(Vertex.Position);
+        Result->Normals.Add(Vertex.Normal);
+    }
+    for (uint32 I : Section->ProcIndexBuffer) Result->Indices.Add(I);
+    if (!TrimBrick(*Result, Target, LocalCut)) return {};
+    return Result;
+}
+
+bool UArchitectBlockWorld::InstallTrim(AActor& Planet, const FTransform& Frame, const FArchitectBlockTarget& Target,
+    FName Definition, FGuid Id, const TSharedPtr<FArchitectBrickMesh>& Retained)
+{
+    auto* State = Planets.Find(FObjectKey(&Planet));
+    const auto* Record = State ? State->Accepted.Find(Target) : nullptr;
+    if (!Record || Record->Id != Id || !Retained || !Retained->bFitted || Retained->Center != Target.Center()) return false;
+    const int32 Order = Record->Order;
+    if (!UnloadPlacement(Planet, Target, Id)) return false;
+    PreparedPlanet = FObjectKey(&Planet);
+    PreparedTarget = Target;
+    PreparedMesh = Retained;
+    if (!Reserve(Planet, Frame, Target, Definition, Id)) return false;
+    Finish(Id, true);
+    if (!TrackPlacement(Planet, Frame, Target, Definition, Id) || !SetPlacementOrder(Planet, Target, Id, Order)) return false;
+    SynchronizeEditedFaces(Planet, Target);
+    return true;
+}
+
 bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Frame,
-    const FArchitectBlockTarget& Target, FName Definition, FGuid Id)
+    const FArchitectBlockTarget& Target, FName Definition, FGuid Id, TConstArrayView<FPlane> LocalCuts)
 {
     auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
     if (!Id.IsValid() || State.Accepted.Contains(Target)) return false;
@@ -750,7 +820,7 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
     auto* Actor = State.Slots.FindRef(Target).Get();
     // Refit only against the accepted prefix. Loading by distance would reverse
     // ownership when a newer planet cell intersects an older attached grid.
-    bool bNeedsFit = bAttached;
+    bool bNeedsFit = bAttached || !LocalCuts.IsEmpty();
     if (!bNeedsFit && !Actor && !State.Exact.IsEmpty())
     {
         const auto Point = Target.Center();
@@ -764,6 +834,15 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
     if (!Actor && bNeedsFit)
     {
         if (!Prepare(Planet, Frame, Target)) return false;
+        for (const FPlane& Plane : LocalCuts)
+        {
+            if (!TrimBrick(*PreparedMesh, Target, Plane))
+            {
+                PreparedMesh.Reset();
+                PreparedTarget.Reset();
+                return false;
+            }
+        }
         if (bAttached || PreparedMesh->bFitted)
         {
             if (!Reserve(Planet, Frame, Target, Definition, Id)) return false;

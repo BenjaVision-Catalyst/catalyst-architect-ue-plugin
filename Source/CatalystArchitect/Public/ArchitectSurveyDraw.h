@@ -33,6 +33,7 @@ CATALYSTARCHITECT_API void SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchite
     const FVector* MountPoint = nullptr);
 CATALYSTARCHITECT_API AActor* UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haze);
 
+CATALYSTARCHITECT_API void PlaneSymbol(UCanvas& Canvas, FVector2D Centre, double Scale, FLinearColor Color);
 CATALYSTARCHITECT_API void Reticle(UCanvas& Canvas, FVector2D Centre, const FArchitectSurveySession& Survey,
     FLinearColor Ink, FLinearColor Accent);
 // Offset from the reticle centre as a fraction of the viewport size.

@@ -7,7 +7,8 @@
   "Category": "Catalyst",
   "CanContainContent": true,
   "Plugins": [
-    { "Name": "ProceduralMeshComponent", "Enabled": true }
+    { "Name": "ProceduralMeshComponent", "Enabled": true },
+    { "Name": "GeometryProcessing", "Enabled": true }
   ],
   "Modules": [
     {

@@ -89,12 +89,16 @@ struct CATALYSTARCHITECT_API FArchitectSurveyProjection
     TArray<FArchitectSurveySetGuide> Guides;
     UPROPERTY()
     FGuid MountPiece;
+    // Resolved on the equipped item at fire time, in planet body units.
+    UPROPERTY()
+    double OptimalRangeCm = 0.;
 };
 
 struct CATALYSTARCHITECT_API FArchitectSurveyShot
 {
     FGuid Id;
     TSet<FGuid> GuideIds;
+    double OptimalRangeCm = 0.;
 };
 
 struct FArchitectSurveyCircleSnap

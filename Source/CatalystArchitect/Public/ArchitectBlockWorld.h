@@ -149,7 +149,12 @@ public:
     bool TrackCell(AActor& Planet, const FArchitectCell& Cell, FName Definition, const FGuid& Id);
     /** Called once per accepted record, in Fabric append order, including on checkout. */
     bool TrackPlacement(AActor& Planet, const FTransform& Frame, const FArchitectBlockTarget& Target,
-        FName Definition, FGuid Id);
+        FName Definition, FGuid Id, TConstArrayView<FPlane> LocalCuts = {});
+    // Preflight the exact solid before the authoritative edit. Install only after confirmation.
+    TSharedPtr<FArchitectBrickMesh> PrepareTrim(const AActor& Planet, const FArchitectBlockTarget& Target,
+        FGuid Id, const FPlane& LocalCut) const;
+    bool InstallTrim(AActor& Planet, const FTransform& Frame, const FArchitectBlockTarget& Target,
+        FName Definition, FGuid Id, const TSharedPtr<FArchitectBrickMesh>& Retained);
     FGuid IdentityOf(const AActor& Planet, const AActor* Block) const;
     FGuid PieceAt(const AActor& Planet, const FArchitectCell& Cell) const;
     bool UpdateResidency(AActor& Planet, const FTransform& PlanetFrame, TConstArrayView<FVector> BodyObservers);

@@ -204,12 +204,13 @@ bool FArchitectSurveyTest::RunTest(const FString&)
 
     FHitResult Mount;
     const FTransform Frame(FRotator(15., 30., 0.), FVector(212., 357., 789.));
-    const auto Fired = Survey.BeginShot();
+    auto Fired = Survey.BeginShot();
     if (!TestTrue(TEXT("R2 carries the two locked guides and waits for impact"), Fired.IsSet()
         && Fired->GuideIds.Num() == 2 && Survey.GetLockedGuides().Num() == 2 && Survey.GetProjections().IsEmpty()))
     {
         return false;
     }
+    Fired->OptimalRangeCm = 1375.;
     TestEqual(TEXT("A missed shot keeps the locked guides"), Survey.Deploy(*Fired, Mount, Frame), 0);
     Survey.UpdateSquare(true, 3.);
     TestTrue(TEXT("Another guide can be locked during flight"),
@@ -223,6 +224,7 @@ bool FArchitectSurveyTest::RunTest(const FString&)
         return false;
     }
     const auto& Shot = Survey.GetProjections()[0];
+    TestEqual(TEXT("Throw follows the deployed item"), Shot.OptimalRangeCm, 1375.);
     TestTrue(TEXT("A separate mount does not shift either guide"), Shot.Guides[0].Guide.Anchor.Equals(Plane.Anchor)
         && Shot.Guides[1].Guide.Edge.Equals(Circle.Edge)
         && Frame.TransformPosition(Shot.MountPoint).Equals(Mount.ImpactPoint));

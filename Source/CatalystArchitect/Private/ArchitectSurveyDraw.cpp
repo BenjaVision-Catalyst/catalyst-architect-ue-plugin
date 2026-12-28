@@ -373,6 +373,19 @@ FVector2D ArchitectSurveyDraw::RotationLabelOffset(const UCanvas& Canvas)
     return FVector2D(0., -101. * SurveyScale(Canvas) / FMath::Max(Canvas.ClipY, 1.f));
 }
 
+void ArchitectSurveyDraw::PlaneSymbol(UCanvas& Canvas, FVector2D Centre, double Scale, FLinearColor Color)
+{
+    const auto Line = [&](FVector2D A, FVector2D B, float Weight)
+    {
+        Canvas.K2_DrawLine(Centre + A * Scale, Centre + B * Scale, Weight * Scale, Color);
+    };
+    Line({-7., -8.}, {7., -12.}, 1.f);
+    Line({7., -12.}, {7., 8.}, 1.f);
+    Line({7., 8.}, {-7., 12.}, 1.f);
+    Line({-7., 12.}, {-7., -8.}, 1.f);
+    Line({-7., 2.}, {7., -2.}, 1.8f);
+}
+
 void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArchitectSurveySession& Survey,
     FLinearColor Laser)
 {
@@ -395,11 +408,7 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
     {
         Canvas.K2_DrawLine(Centre + A * Scale, Centre + B * Scale, Weight * Scale, Color);
     };
-    IconLine(PlaneIcon, {-7., -8.}, {7., -12.}, 1.f, Plane);
-    IconLine(PlaneIcon, {7., -12.}, {7., 8.}, 1.f, Plane);
-    IconLine(PlaneIcon, {7., 8.}, {-7., 12.}, 1.f, Plane);
-    IconLine(PlaneIcon, {-7., 12.}, {-7., -8.}, 1.f, Plane);
-    IconLine(PlaneIcon, {-7., 2.}, {7., -2.}, 1.8f, Plane);
+    PlaneSymbol(Canvas, PlaneIcon, Scale, Plane);
 
     const FVector2D CylinderIcon = Reticle + FVector2D(60. * Scale, 0.);
     const FLinearColor Cylinder = bCircle ? Laser : Dim;
