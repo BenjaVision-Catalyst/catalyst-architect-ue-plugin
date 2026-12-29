@@ -580,25 +580,16 @@ TOptional<FArchitectSurveyCellSnap> FArchitectSurveySession::SnapToMountedPlane(
                 FTransform(Guide.Tilt, Guide.Anchor - Guide.Tilt.RotateVector(Guide.Anchor)), Guide.TiltDegrees,
                 false, Projection.MountPiece};
             const FVector At = Grid.SourcePoint(BodySurfacePoint);
-            const FVector Along = FVector::CrossProduct(Guide.Normal, Guide.Anchor.GetSafeNormal());
-            const auto Bearing = [&](const FVector& Point)
-            {
-                return FMath::Atan2(FVector::DotProduct(Point, Along), FVector::DotProduct(Point, Guide.Anchor.GetSafeNormal()));
-            };
-            const double Angle = FMath::Clamp(Bearing(At), 0., Bearing(Guide.Edge));
-            const FVector OnTrace = FQuat(Guide.Normal, Angle).RotateVector(Guide.Anchor);
-            const FVector Up = OnTrace.GetSafeNormal();
-            const FVector Delta = At - OnTrace;
-            if (FMath::Abs(FVector::DotProduct(Delta, Up)) > CourseCm
-                || FVector::VectorPlaneProject(Delta, Up).SquaredLength() > FMath::Square(CourseCm * .5))
-            {
-                continue;
-            }
+            // Extend the same grid in both directions, even beyond the indicator.
+            // Keep the snapped ray on the original course for grid addressing.
+            const FVector OnPlane = FVector::VectorPlaneProject(At, Guide.Normal);
+            const FVector Delta = At - OnPlane;
+            if (Delta.SquaredLength() > FMath::Square(CourseCm * .5) || OnPlane.IsNearlyZero()) continue;
             if (Delta.SquaredLength() < BestDistanceSquared
-                && (Projection.OptimalRangeCm == 0. || Projection.Reaches(Grid.Point(OnTrace))))
+                && (Projection.OptimalRangeCm == 0. || Projection.Reaches(Grid.Point(OnPlane))))
             {
                 BestDistanceSquared = Delta.SquaredLength();
-                Best = FArchitectSurveyCellSnap{Grid.Point(OnTrace), Grid};
+                Best = FArchitectSurveyCellSnap{Grid.Point(OnPlane.GetSafeNormal()*Guide.Anchor.Length()), Grid};
             }
         }
     });

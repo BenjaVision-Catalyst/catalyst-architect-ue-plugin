@@ -62,6 +62,15 @@ bool FArchitectToolProjectionTest::RunTest(const FString&)
         TestTrue(TEXT("Sphere uses the placed guide"), Expected ? C && C->Grid.Id == Guides[2].Id : !C);
     };
     Check(true);
+    const auto& Line = Guides[0].Guide;
+    const auto Extension = [&](double Fraction)
+    {
+        const FVector At = Line.TracePoint(Fraction);
+        const auto Snap = Survey.SnapToMountedPlane(At);
+        return Snap && Snap->Grid.Id==Guides[0].Id && Snap->Point.Equals(At,.001);
+    };
+    TestTrue(TEXT("Both line extensions use the original grid"),Extension(-.5) && Extension(1.5));
+    TestFalse(TEXT("Plane extension respects throw"),Survey.SnapToMountedPlane(Line.TracePoint(2.)).IsSet());
     Survey.UpdateTool(Item, Point + FVector(21000,0,0), 1000.);
     Check(false);
     Survey.UpdateTool(Item, Point, 1000.);

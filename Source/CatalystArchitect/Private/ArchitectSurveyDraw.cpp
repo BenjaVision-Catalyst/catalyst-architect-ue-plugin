@@ -85,6 +85,45 @@ void AddTraceSegment(TArray<FCanvasUVTri>& Triangles, const FVector& A, const FV
     Second.V0_Color = Second.V1_Color = Second.V2_Color = Color;
 }
 
+// A placed line measures a finite span on the plane. Carry its existing
+// haze across the intersection with the projector's range sphere.
+void PlaneHaze(ArchitectSurveyDraw::FHaze& Haze, const FArchitectSurveyGuide& Guide,
+    const FArchitectSurveyProjection& Projection, TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color)
+{
+    const FVector Normal = Guide.OrientedNormal();
+    const double Offset = Normal.Dot(Projection.MountPoint - Guide.OrientedPoint(Guide.Anchor));
+    if (FMath::Abs(Offset) >= Projection.OptimalRangeCm) return;
+    const FVector Centre = Projection.MountPoint - Normal*Offset;
+    const double Radius = FMath::Sqrt(FMath::Square(Projection.OptimalRangeCm) - Offset*Offset);
+    FVector X, Y;
+    Normal.FindBestAxisVectors(X,Y);
+    // Subdivide before planetary projection. Keep the topology stable as the tool moves.
+    constexpr int32 Steps = 48;
+    const int32 Rings = FMath::Clamp(FMath::CeilToInt(Projection.OptimalRangeCm/1000.), 2, 32);
+    const int32 Root = AddHazeVertex(Haze, Project(Centre), Color);
+    for (int32 Step=0; Step<Steps; ++Step)
+    {
+        const double Angle = (2.*UE_DOUBLE_PI/Steps)*Step;
+        const FVector Ray = X*FMath::Cos(Angle) + Y*FMath::Sin(Angle);
+        for (int32 Ring=1; Ring<=Rings; ++Ring)
+        {
+            const auto Tint = Ring==Rings ? Color.CopyWithNewOpacity(0.f) : Color;
+            AddHazeVertex(Haze, Project(Centre + Ray*(Radius*Ring/Rings)), Tint);
+        }
+    }
+    for (int32 Step=0; Step<Steps; ++Step)
+    {
+        const int32 A = Root+1+Step*Rings;
+        const int32 B = Root+1+((Step+1)%Steps)*Rings;
+        AddTriangle(Haze,Root,A,B);
+        for (int32 I=1; I<Rings; ++I)
+        {
+            AddTriangle(Haze,A+I-1,A+I,B+I);
+            AddTriangle(Haze,A+I-1,B+I,B+I-1);
+        }
+    }
+}
+
 void GuideStroke(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSurveyGuide& Guide, int32 Stroke,
     TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color, float Opacity, double GlowScale,
     const FVector* MountPoint, const FArchitectSurveyProjection* Tool)
@@ -104,6 +143,8 @@ void GuideStroke(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchi
     const float Intensities[] = {0.f, EdgeOpacity, FillOpacity, FillOpacity, Opacity,
         FillOpacity, FillOpacity, EdgeOpacity, 0.f};
     const FLinearColor ClearColor = Color.CopyWithNewOpacity(0.f);
+    if (!bClosed && Tool)
+        PlaneHaze(Haze, Guide, *Tool, Project, Color.CopyWithNewOpacity(FillOpacity * Color.A));
     // The mounting beam only hints at the emitter. The guide surface carries the shape.
     const int32 Emitter = MountPoint
         ? AddHazeVertex(Haze, Project(*MountPoint), Color.CopyWithNewOpacity(.012f * Color.A)) : INDEX_NONE;
@@ -226,7 +267,7 @@ const FArchitectSurveySetGuide* ArchitectSurveyDraw::PickGuide(const FArchitectS
     {
         for (const auto& Guide : Projection.Guides)
         {
-            Consider(Guide, nullptr);
+            Consider(Guide, Guide.Guide.Shape==EArchitectSurveyShape::SinglePlane && Projection.OptimalRangeCm>0. ? &Projection : nullptr);
         }
     }
     return Pointed;
