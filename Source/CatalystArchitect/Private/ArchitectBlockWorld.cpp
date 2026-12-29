@@ -116,6 +116,7 @@ struct FBlockSurface
     FSoftObjectPath Material;
     FSoftObjectPath Unit;
     bool bTranslucent;
+    bool bPane;
 };
 TMap<FName,FBlockSurface> Surfaces;
 
@@ -826,10 +827,10 @@ bool UArchitectBlockWorld::IsBlockDefinition(FName Definition)
     return Surfaces.Contains(Definition) || Definition == Sandstone || Definition == Granite;
 }
 
-void UArchitectBlockWorld::RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath Mesh, bool bTranslucent)
+void UArchitectBlockWorld::RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath Mesh, bool bTranslucent, bool bPane)
 {
     check(IsInGameThread() && !Definition.IsNone() && Material.IsValid());
-    Surfaces.Add(Definition, FBlockSurface{MoveTemp(Material), MoveTemp(Mesh), bTranslucent});
+    Surfaces.Add(Definition, FBlockSurface{MoveTemp(Material), MoveTemp(Mesh), bTranslucent, bPane});
 }
 
 bool UArchitectBlockWorld::IsTranslucentSurface(FName Definition)
@@ -1215,7 +1216,7 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
     auto* Actor = State.Slots.FindRef(Target).Get();
     // Refit only against the accepted prefix. Loading by distance would reverse
     // ownership when a newer planet cell intersects an older attached grid.
-    bool bNeedsFit = bAttached || !LocalCuts.IsEmpty();
+    bool bNeedsFit = bAttached || Target.PaneUnits() || !LocalCuts.IsEmpty();
     if (!bNeedsFit && !Actor && !State.Exact.IsEmpty())
     {
         const auto Point = Target.Center();
@@ -1322,9 +1323,88 @@ static bool CylinderVoid(const FArchitectBlockTarget& Target, FVector Center, FD
     return true;
 }
 
+int32 FArchitectBlockTarget::PaneUnits() const
+{
+    return VolumeFit && VolumeFit->Pane ? VolumeFit->Pane->Cells.Num() : 0;
+}
+
+FPlane FArchitectPane::Boundary(bool bHigh) const
+{
+    const auto& C = Cells[0];
+    const double U = C.U + (!Axis && bHigh), V = C.V + (Axis && bHigh);
+    const FVector A = C.Point(U,V,100.);
+    const FVector B = C.Point(U+Axis,V+1-Axis,100.);
+    FVector Normal = A.Cross(B).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER);
+    if ((Normal.Dot(C.Center()) < 0.) != bHigh) Normal *= -1.;
+    return FPlane(FVector::ZeroVector,Normal);
+}
+
+int32 FArchitectPane::AimDepth(FVector Point, int32 Previous) const
+{
+    const double A = Boundary(false).PlaneDot(Point);
+    const double B = -Boundary(true).PlaneDot(Point);
+    if (A+B < 1.) return -1;
+    const int32 D = FMath::Clamp(FMath::RoundToInt(1000.*A/(A+B)),0,1000);
+    for (int32 Snap : {0,500,1000})
+        if (FMath::Abs(D-Snap) <= (Previous==Snap ? 125 : 85)) return Snap;
+    return D;
+}
+
+static bool BuildPane(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FArchitectPane& Pane)
+{
+    if (Pane.Cells.IsEmpty() || Pane.Cells.Num()>FArchitectPane::MaxCells || Pane.Axis<0 || Pane.Axis>1
+        || Pane.Depth<0 || Pane.Depth>1000) return false;
+    TSet<FArchitectCell> Cells;
+    const auto& Base = Pane.Cells[0];
+    for (const auto& C : Pane.Cells)
+    {
+        if (C.Face!=Base.Face || C.Face<0 || C.Face>5 || C.RadiusMeters<=0
+            || (Pane.Axis ? C.V!=Base.V : C.U!=Base.U)
+            || C.Resolution(C.RadiusMeters+1)!=Base.Resolution(Base.RadiusMeters)
+            || C.Resolution(C.RadiusMeters)!=Base.Resolution(Base.RadiusMeters) || Cells.Contains(C)) return false;
+        Cells.Add(C);
+    }
+    FDynamicMesh3 Opening;
+    if (Target.Circle)
+    {
+        if (!CylinderVoid(Target,Brick.Center,Opening)) return false;
+    }
+    else
+    {
+        FArchitectBrickMesh Skin;
+        Skin.Center = Brick.Center;
+        for (const auto& C : Pane.Cells) BuildCell(Skin,C,nullptr,&Cells);
+        Opening = WeldTriangles(Skin.Indices.Num(),[&](int32 I){ return Skin.Vertices[Skin.Indices[I]]; });
+    }
+    if (!Opening.IsClosed() || !Opening.TriangleCount()) return false;
+    // Clip the actual opening skin. At the stops retain the exact wall
+    // face. Between them interpolate the two tapering face planes.
+    const FPlane Lo = Pane.Boundary(false), Hi = Pane.Boundary(true);
+    const double D = Pane.Depth / 1000.;
+    const FVector Normal = FMath::Lerp(Lo.GetNormal(),Hi.GetNormal(),D).GetSafeNormal();
+    constexpr double ThicknessCm = 1.;
+    for (const double Side : {-1.,1.})
+    {
+        if (Side<0. ? Pane.Depth==0 : Pane.Depth==1000) continue;
+        const FVector Origin = Normal * (((Side>0. ? 1. : 0.) - D)*ThicknessCm - Normal.Dot(Brick.Center));
+        FMeshPlaneCut Cut(&Opening,Origin,Normal*Side);
+        if (!Cut.Cut() || !Opening.TriangleCount()) return false;
+        if (!Opening.IsClosed()) Cut.HoleFill(ConstrainedDelaunayTriangulate<double>,false,0);
+        if (!Opening.IsClosed()) return false;
+    }
+    FMeshConnectedComponents Components(&Opening);
+    Components.FindConnectedTriangles();
+    if (Components.Num()!=1) return false;
+    WriteCut(Brick,Opening,nullptr);
+    Brick.bFitted = true;
+    return true;
+}
+
 static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target)
 {
     Brick.Center = Target.Center();
+    if (Target.VolumeFit && Target.VolumeFit->Pane)
+        return BuildPane(Brick,Target,*Target.VolumeFit->Pane);
     if (Target.Circle)
     {
         if (!Target.Circle->Grid.IsValidLayer(Target.Circle->Slot.Layer))
@@ -1494,6 +1574,43 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectPaneTest, "Catalyst.Architect.Blocks.Pane",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectPaneTest::RunTest(const FString&)
+{
+    for (int32 Face=0; Face<6; ++Face)
+    for (int32 Axis=0; Axis<2; ++Axis)
+    {
+        FArchitectBlockTarget Target{};
+        auto Fit = MakeShared<FArchitectVolumeFit>();
+        Target.VolumeFit = Fit;
+        auto& Pane = Fit->Pane.Emplace();
+        Pane.Axis = Axis;
+        Target.Cell = {Face,1374,1198,1600};
+        for (int32 I=0; I<4; ++I)
+            Pane.Cells.Add({Face,1374+I/2,1198+Axis*(I%2),1600+(1-Axis)*(I%2)});
+        const auto& C = Target.Cell;
+        for (int32 D : {0,250,500,1000})
+        {
+            const double T = D/1000.;
+            Pane.Depth = Pane.AimDepth(C.Point(C.U+(Axis ? .5 : T),C.V+(Axis ? T : .5),137500.));
+            TestEqual(TEXT("Canonical depth"),Pane.Depth,D);
+            FArchitectBrickMesh Sheet;
+            if (!TestTrue(TEXT("Four-cell pane"),BuildFittedCell(Sheet,Target))) return false;
+            const auto Mesh = WeldTriangles(Sheet.Indices.Num(),[&](int32 J){ return Sheet.Vertices[Sheet.Indices[J]]; });
+            TestTrue(TEXT("Closed pane collision"),Mesh.IsClosed());
+            for (const auto& V : Sheet.Vertices)
+            {
+                const FVector P = V + Sheet.Center;
+                const double A = Pane.Boundary(false).PlaneDot(P), B = -Pane.Boundary(true).PlaneDot(P);
+                TestTrue(TEXT("One cm inside reveal"),A>=-.001 && B>=-.001 && FMath::Abs(A*(1-T)-B*T)<=1.001);
+            }
+        }
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectGlazingFitTest, "Catalyst.Architect.Blocks.GlazingFit",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -1541,6 +1658,17 @@ bool FArchitectGlazingFitTest::RunTest(const FString&)
         const auto Mesh = WeldTriangles(Part.Indices.Num(),[&](int32 J){ return Part.Vertices[Part.Indices[J]]; });
         TestTrue(TEXT("Closed glass solid"),Mesh.IsClosed());
         Volume += FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Mesh).X);
+    }
+    Target.Circle = FArchitectCircleTarget{Grid,{0,0,4}};
+    auto& Pane = Fit->Pane.Emplace();
+    Pane.Axis = 1;
+    for (const auto& S : Fit->Sources) Pane.Cells.Add(S.Parent.Cell);
+    TestEqual(TEXT("Partial and wholly removed cells billed once"),Target.PaneUnits(),16);
+    for (const int32 Depth : {0,250,500,1000})
+    {
+        Pane.Depth = Depth;
+        FArchitectBrickMesh Sheet;
+        TestTrue(TEXT("Thin circular pane fits saved opening"),BuildFittedCell(Sheet,Target));
     }
     // Measured from the original wall minus the surviving sandstone, in cm³.
     TestTrue(*FString::Printf(TEXT("Glazing volume %.6f"),Volume),FMath::Abs(Volume-2378218.04057)<.1);
@@ -1611,7 +1739,9 @@ bool FArchitectSphereCoreFitTest::RunTest(const FString&)
 static bool SameFit(const TSharedPtr<const FArchitectVolumeFit>& A, const TSharedPtr<const FArchitectVolumeFit>& B)
 {
     if (A==B) return true;
-    if (!A || !B || A->Sources.Num()!=B->Sources.Num()) return false;
+    if (!A || !B || A->Sources.Num()!=B->Sources.Num() || A->Pane.IsSet()!=B->Pane.IsSet()) return false;
+    if (A->Pane && (A->Pane->Axis!=B->Pane->Axis || A->Pane->Depth!=B->Pane->Depth
+        || A->Pane->Cells!=B->Pane->Cells)) return false;
     for (int32 I=0; I<A->Sources.Num(); ++I)
         if (A->Sources[I].Piece!=B->Sources[I].Piece || A->Sources[I].Reference()!=B->Sources[I].Reference()) return false;
     return true;
@@ -1666,7 +1796,7 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
                     if (const AActor* Other = Nearby.Get())
                     {
                         const auto* Guide = State->GuideActors.Find(FObjectKey(Other));
-                        if (Guide ? !Guide->SharesGrid(Target) : Target.GridId().IsValid())
+                        if ((Guide ? !Guide->SharesGrid(Target) : Target.GridId().IsValid()) || (Guide && (Guide->PaneUnits() || Target.PaneUnits())))
                         {
                             Candidates.Add(Other);
                         }
@@ -1840,6 +1970,9 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
     }
     if (OriginalVolume - Volume > .01)
     {
+        // A fixture must fit as previewed. Never subtract another insert
+        // from its area after the wall profile has been priced.
+        if (Target.PaneUnits()) return false;
         // A single placed brick must remain a connected solid.
         FMeshConnectedComponents Components(&*Solid);
         Components.FindConnectedTriangles();
@@ -1915,6 +2048,8 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
 bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame,
     const FArchitectBlockTarget& Target, FName Definition, const FGuid& Request)
 {
+    const auto* Surface = Surfaces.Find(Definition);
+    if ((Surface && Surface->bPane) != (Target.PaneUnits()>0)) return false;
     if (!Planet.HasAuthority() || GetWorld()->GetNetMode() == NM_Client || !IsBlockDefinition(Definition)
         || Pending.Contains(Request) || !Prepare(Planet, PlanetFrame, Target))
     {
