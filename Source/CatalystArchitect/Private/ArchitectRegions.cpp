@@ -604,6 +604,15 @@ void FArchitectRegions::Build(FBatch& Region)
     {
         const auto& Record = Cells.FindChecked(C);
         const int32 Split = SplitCount(C);
+        // Keep the stone reveal behind a transparent neighbour. Two glass
+        // blocks still share a single interior and need no internal faces.
+        const auto Occluded = [&](const FCell& Next)
+        {
+            const auto* Other = Cells.Find(Next);
+            return Other && (Other->Material == Record.Material ||
+                !UArchitectBlockWorld::IsTranslucentSurface(Other->Material) ||
+                UArchitectBlockWorld::IsTranslucentSurface(Record.Material));
+        };
         const FVector Centre = C.Center();
         const double Lower = C.RadiusMeters * 100.;
         const auto Quad = [&](FVector A, FVector B, FVector D, FVector E)
@@ -628,14 +637,14 @@ void FArchitectRegions::Build(FBatch& Region)
                     for (int32 Y = 0; Y < Split; ++Y)
                     {
                         const auto Above = Neighbour(C, 1, X, Y);
-                        if (Cells.Contains(Above)) continue;
+                        if (Occluded(Above)) continue;
                         const double U = Above.U, V = Above.V, R = Lower+100.;
                         Quad(Above.Point(U,V,R), Above.Point(U+1,V,R), Above.Point(U+1,V+1,R), Above.Point(U,V+1,R));
                         ++Region.Exposed;
                     }
                 continue;
             }
-            if (Cells.Contains(Neighbour(C, Side))) continue;
+            if (Occluded(Neighbour(C, Side))) continue;
             ++Region.Exposed;
             const uint8 Flag = 1 << Side;
             if (Consumed.FindRef(C) & Flag) continue;
@@ -662,7 +671,7 @@ void FArchitectRegions::Build(FBatch& Region)
                     const auto* Other = Cells.Find(Next);
                     return Other && Other->Material == Record.Material &&
                         (Other->Key == Record.Key || (Region.bDistant && BatchKey(Other->Key) == BatchKey(Record.Key))) &&
-                        SplitCount(Next) == 1 && !Cells.Contains(Neighbour(Next, Side)) && !(Consumed.FindRef(Next) & Flag);
+                        SplitCount(Next) == 1 && !Occluded(Neighbour(Next, Side)) && !(Consumed.FindRef(Next) & Flag);
                 };
                 while (Run < 4 && CanMerge(At(Run,0))) ++Run;
                 while (Region.bDistant && Rows < 4)

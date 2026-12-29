@@ -159,7 +159,9 @@ class CATALYSTARCHITECT_API UArchitectBlockWorld final : public UWorldSubsystem
 public:
     static bool IsBlockDefinition(FName Definition);
     /** Game-defined inventory stock. An optional centred 1 m mesh renders rectangular cells. */
-    static void RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath UnitMesh = {});
+    static void RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath UnitMesh = {},
+        bool bTranslucent = false);
+    static bool IsTranslucentSurface(FName Definition);
     static UMaterialInterface* SurfaceMaterial(FName Definition);
     static UStaticMesh* UnitMesh(FName Definition);
     bool IsPlacedBlock(const AActor* Actor, const AActor& Planet) const;

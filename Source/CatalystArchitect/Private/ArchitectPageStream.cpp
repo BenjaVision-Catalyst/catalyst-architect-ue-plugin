@@ -166,7 +166,7 @@ FBlake3Hash FArchitectPageStream::Signature(const FArchitectRegions& Input, cons
             Add(Cell.Face); Add(Cell.RadiusMeters); Add(Cell.U); Add(Cell.V);
             const bool Local = Parent(Record.Key)==Root;
             Add(Local);
-            if (Local) Material(Record.Material);
+            if (Local || UArchitectBlockWorld::IsTranslucentSurface(Record.Material)) Material(Record.Material);
         }
     }
     else Add(Keys.Num());
@@ -457,7 +457,8 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         if (const auto* B = Data.Batches.Find(K); B && B->bRootOnly && B->bBodySpace)
         {
             const bool bInstalled = bNativeHierarchy && B->Mesh.IsValid() &&
-                B->Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady"));
+                (B->Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady")) ||
+                 B->Mesh->ComponentHasTag(TEXT("ArchitectTranslucentOnly")));
             if (!bInstalled) T.bDirty = true;
             else if (!T.bDirty) { T.bSelected = false; continue; }
         }
@@ -501,11 +502,17 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
             auto& B = It.Value();
             if (B.bRootOnly) continue;
             auto* Mesh = B.Mesh.Get();
-            if (!T->bDirty && Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady")))
+            if (!T->bDirty && (Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady")) ||
+                Mesh->ComponentHasTag(TEXT("ArchitectTranslucentOnly"))))
             {
                 // Only retire an installed page. Preserve its registered
                 // transform anchor, identity and separately owned colliders.
-                Mesh->ClearAllMeshSections();
+                // Glass still draws from the projected procedural section.
+                // Release only the opaque sections superseded by Nanite.
+                if (!Mesh->IsVisible()) Mesh->ClearAllMeshSections();
+                else
+                    for (int32 I=0; I<Mesh->GetNumSections(); ++I)
+                        if (!Mesh->IsMeshSectionVisible(I)) Mesh->ClearMeshSection(I);
                 B.ReleaseSource();
                 ++Evictions;
                 continue;
@@ -558,7 +565,8 @@ void FArchitectPageStream::Tick(FArchitectRegions& Data, bool bChanged)
         if (!T.bSelected) { ++Staging; bWaiting=true; }
         auto& B = Data.Batches.FindOrAdd(Pair.Key);
         if (bNativeHierarchy && B.bBodySpace && B.Mesh.IsValid() && !B.bDirty &&
-            (!B.bRootOnly || B.Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady"))) &&
+            (!B.bRootOnly || B.Mesh->ComponentHasTag(TEXT("ArchitectNaniteReady")) ||
+                B.Mesh->ComponentHasTag(TEXT("ArchitectTranslucentOnly"))) &&
             B.SurfaceKey == Pair.Value->Batch.SurfaceKey)
         {
             // An exact checkout may replace a run. Preserve the component,

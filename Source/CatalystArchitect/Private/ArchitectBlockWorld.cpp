@@ -115,6 +115,7 @@ struct FBlockSurface
 {
     FSoftObjectPath Material;
     FSoftObjectPath Unit;
+    bool bTranslucent;
 };
 TMap<FName,FBlockSurface> Surfaces;
 
@@ -189,9 +190,19 @@ void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FAr
         };
         const FVector UAxis = (Point(Corners[1], Lower) - Point(Corners[0], Lower)).GetSafeNormal();
         const FVector VAxis = (Point(Corners[3], Lower) - Point(Corners[0], Lower)).GetSafeNormal();
-        Triangle(Point(Corners[0], Lower), Point(Corners[1], Lower), Point(Corners[2], Lower), UAxis, VAxis);
-        Triangle(Point(Corners[0], Lower), Point(Corners[2], Lower), Point(Corners[3], Lower), UAxis, VAxis);
-        for (int32 U = 0; U < Split; ++U)
+        const auto HasLayer = [&](int32 Step)
+        {
+            auto Adjacent = Cell;
+            Adjacent.RadiusMeters += Step;
+            return Course && Course->Contains(Adjacent);
+        };
+        if (!HasLayer(-1))
+        {
+            Triangle(Point(Corners[0], Lower), Point(Corners[1], Lower), Point(Corners[2], Lower), UAxis, VAxis);
+            Triangle(Point(Corners[0], Lower), Point(Corners[2], Lower), Point(Corners[3], Lower), UAxis, VAxis);
+        }
+        const int32 TopSteps = HasLayer(1) ? 0 : Split;
+        for (int32 U = 0; U < TopSteps; ++U)
         {
             for (int32 V = 0; V < Split; ++V)
             {
@@ -776,10 +787,16 @@ bool UArchitectBlockWorld::IsBlockDefinition(FName Definition)
     return Surfaces.Contains(Definition) || Definition == Sandstone || Definition == Granite;
 }
 
-void UArchitectBlockWorld::RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath Mesh)
+void UArchitectBlockWorld::RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath Mesh, bool bTranslucent)
 {
     check(IsInGameThread() && !Definition.IsNone() && Material.IsValid());
-    Surfaces.Add(Definition, FBlockSurface{MoveTemp(Material), MoveTemp(Mesh)});
+    Surfaces.Add(Definition, FBlockSurface{MoveTemp(Material), MoveTemp(Mesh), bTranslucent});
+}
+
+bool UArchitectBlockWorld::IsTranslucentSurface(FName Definition)
+{
+    const auto* Surface = Surfaces.Find(Definition);
+    return Surface && Surface->bTranslucent;
 }
 
 UMaterialInterface* UArchitectBlockWorld::SurfaceMaterial(FName Definition)
@@ -1232,6 +1249,40 @@ static bool CombineSolids(FDynamicMesh3& A, FDynamicMesh3& B, FMeshBoolean::EBoo
     return false;
 }
 
+// When one cylinder cuts a wall, form the outside of the parent cells
+// before cutting it. Pairwise unions of trimmed neighbours can meet on
+// just an edge, or have incompatible triangulation on a common face.
+static bool CylinderVoid(const FArchitectBlockTarget& Target, FVector Center, FDynamicMesh3& Result)
+{
+    if (!Target.Circle || Target.Circle->Grid.bPlanetFollowing || Target.VolumeFit->Sources.Num()<2) return false;
+    TSet<FArchitectCell> Cells;
+    TOptional<FArchitectCut> Rim;
+    for (const auto& S : Target.VolumeFit->Sources)
+    {
+        const auto& C = S.Parent.Cell;
+        if (S.Parent.GridId().IsValid() || S.Parent.VolumeFit || !C.RadiusMeters || Cells.Contains(C)
+            || FArchitectCell::Resolution(C.RadiusMeters+1)!=FArchitectCell::Resolution(C.RadiusMeters)) return false;
+        Cells.Add(C);
+        if (S.bWhole && S.Strokes.IsEmpty()) continue;
+        if (S.bWhole || S.Strokes.Num()!=1 || S.Strokes[0].Sides.Num()!=1) return false;
+        const auto Cut = S.Strokes[0].Sides[0].RelativeTo(Center-S.Parent.Center());
+        if (Cut.Radius>=0. || Cut.Axis.IsZero() || (Rim && !Rim->Matches(Cut))) return false;
+        Rim = Cut;
+    }
+    if (!Rim) return false;
+
+    FArchitectBrickMesh Skin;
+    Skin.Center = Center;
+    for (const auto& C : Cells) BuildCell(Skin,C,nullptr,&Cells);
+    auto Wall = WeldTriangles(Skin.Indices.Num(),[&](int32 I){ return Skin.Vertices[Skin.Indices[I]]; });
+    if (!Wall.IsClosed() || Wall.TriangleCount()!=Skin.Indices.Num()/3) return false;
+    Rim->Radius *= -1.;
+    TArray<int8> Sources;
+    if (!RoundBoolean(Wall,*Rim,&Sources)) return false;
+    Result = MoveTemp(Wall);
+    return true;
+}
+
 static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target)
 {
     Brick.Center = Target.Center();
@@ -1281,8 +1332,11 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
     FDynamicMesh3 Void;
     bool bRadialCourse = true;
     double CoreEquator = 0.;
+    const bool bSharedCylinder = CylinderVoid(Target, Brick.Center, Void);
+    if (bSharedCylinder) bRadialCourse = false;
     for (const auto& Source : Target.VolumeFit->Sources)
     {
+        if (bSharedCylinder) break;
         const auto Course = Target.ParentCourse(Source.Parent);
         if (Course)
         {
@@ -1401,6 +1455,59 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectGlazingFitTest, "Catalyst.Architect.Blocks.GlazingFit",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectGlazingFitTest::RunTest(const FString&)
+{
+    // FirstPlanet window, in saved source order. The cylinder crosses
+    // sixteen cells. Two had no remaining stone after the cut.
+    const FQuat Q = FQuat(.804488857852,.585804645160,-.051179967282,-.083732946028).GetNormalized();
+    const FArchitectCircleGrid Grid{FGuid::NewGuid(), FVector(124600.5653,-51622.8416,-26758.9489),
+        Q.GetAxisZ(), Q.GetAxisX(), 112.8028, FIntPoint(0,-90), false, {}};
+    auto Fit = MakeShared<FArchitectVolumeFit>();
+    const auto Source = [&](int32 R, int32 U, FVector Local = FVector::ZeroVector)
+    {
+        auto& S = Fit->Sources.AddDefaulted_GetRef();
+        S.Piece = FGuid::NewGuid();
+        S.Parent.Cell = {0,R,U,1600};
+        S.bWhole = Local.IsZero();
+        if (!S.bWhole) S.Strokes.Add(FArchitectCutVolume(FArchitectCut(Local,
+            FVector(-.18044972431916584,.074761519084381,-.9807388093969425),-112.80279887079469)));
+    };
+    Source(1374,1198,FVector(67.21184506583182,32.92107043064503,-9.856986982881892));
+    Source(1374,1200,FVector(24.25056909283157,-70.83472200085787,-9.861667383220208));
+    Source(1373,1198,FVector(157.8013747026045,-4.654983806733455,-29.389301154196403));
+    Source(1376,1198,FVector(-113.96721420769806,108.07317890540888,29.207641359744855));
+    Source(1375,1201,FVector(-87.84574708372412,-85.28863447572989,9.661525453099784));
+    Source(1373,1200,FVector(114.87135465973094,-108.33529003058072,-29.393978149367683));
+    Source(1375,1198,FVector(-23.377684570926036,70.49712466803066,9.675327188430458));
+    Source(1376,1199,FVector(-135.48601554660084,56.13275595278633,29.207556574133662));
+    Source(1374,1199);
+    Source(1375,1197,FVector(-1.8607395279178007,122.37390488753539,9.67090204817589));
+    Source(1375,1200,FVector(-66.37021647406792,-33.33415397114224,9.670643382926585));
+    Source(1373,1199,FVector(136.3294723132165,-56.48220569226196,-29.389385755021294));
+    Source(1375,1199);
+    Source(1374,1201,FVector(2.7906513734739775,-122.751431163754,-9.870778684235802));
+    Source(1374,1197,FVector(88.7131471099064,84.7601357972152,-9.861408906023428));
+    Source(1376,1200,FVector(-156.99100204098073,4.1664140585801555,29.202954149076447));
+    FArchitectBlockTarget Target{};
+    Target.VolumeFit = Fit;
+    double Volume = 0.;
+    for (int32 I=-1; I<8; ++I)
+    {
+        Target.Circle = FArchitectCircleTarget{Grid,{I<0?0:1,FMath::Max(I,0),4}};
+        FArchitectBrickMesh Part;
+        if (!TestTrue(*FString::Printf(TEXT("Fit window sector %d"),I),BuildFittedCell(Part,Target))) continue;
+        const auto Mesh = WeldTriangles(Part.Indices.Num(),[&](int32 J){ return Part.Vertices[Part.Indices[J]]; });
+        TestTrue(TEXT("Closed glass solid"),Mesh.IsClosed());
+        Volume += FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Mesh).X);
+    }
+    // Measured from the original wall minus the surviving sandstone, in cm³.
+    TestTrue(*FString::Printf(TEXT("Glazing volume %.6f"),Volume),FMath::Abs(Volume-2378218.04057)<.1);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSphereCoreFitTest, "Catalyst.Architect.Blocks.SphereCoreFit",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
