@@ -94,8 +94,10 @@ struct CATALYSTARCHITECT_API FArchitectBlockTarget
     TOptional<FArchitectCircleTarget> Circle;
     TOptional<FArchitectSurveyCellGrid> CellGrid;
     TSharedPtr<const FArchitectParentFaces> ParentFaces;
+    TSharedPtr<const struct FArchitectVolumeFit> VolumeFit;
 
     bool AlignToParent(const FArchitectBlockTarget& Parent, const FArchitectCut& LocalCut, FGuid Contact);
+    TOptional<int32> ParentCourse(const FArchitectBlockTarget& Parent) const;
 
     FVector Center() const
     {
@@ -123,6 +125,19 @@ struct CATALYSTARCHITECT_API FArchitectBlockTarget
         const uint32 Slot = Target.Circle ? GetTypeHash(Target.Circle->Slot) : GetTypeHash(Target.Cell);
         return HashCombineFast(Slot, HashCombineFast(GetTypeHash(Target.GridId()), GetTypeHash(Target.GridTilt())));
     }
+};
+
+// An immutable recipe, independent of the continued presence of the source.
+// The last stroke supplies the void. Earlier strokes restrict its parent.
+struct FArchitectVolumeFit
+{
+    struct FSource
+    {
+        FGuid Piece;
+        FArchitectBlockTarget Parent;
+        TArray<FArchitectCutVolume> Strokes;
+    };
+    TArray<FSource> Sources;
 };
 
 class UProceduralMeshComponent;

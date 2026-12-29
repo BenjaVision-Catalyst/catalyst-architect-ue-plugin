@@ -606,6 +606,19 @@ FVector FArchitectParentFaces::Project(const FVector& Point, const FVector& Axis
     return Point - Axis * (Face.PlaneDot(Point) / Face.GetNormal().Dot(Axis));
 }
 
+TOptional<int32> FArchitectBlockTarget::ParentCourse(const FArchitectBlockTarget& Parent) const
+{
+    if (Parent.GridId().IsValid()) return {};
+    if (!(Circle && Circle->Grid.bPlanetFollowing) && !(CellGrid && CellGrid->bSphere)) return {};
+    const FVector Pole = Circle ? Circle->Grid.Origin : CellGrid->BodyFromGrid.GetTranslation();
+    const FVector Axis = Circle ? Circle->Grid.Axis : CellGrid->BodyFromGrid.GetUnitAxis(EAxis::Z);
+    if (!Axis.Equals(Pole.GetSafeNormal(),1.e-7)) return {};
+    const double Origin = Pole.Length()/FArchitectCircleGrid::CourseCm;
+    const int32 Layer = FMath::RoundToInt(Origin);
+    if (!FMath::IsNearlyEqual(Origin,double(Layer),1.e-5)) return {};
+    return Parent.Cell.RadiusMeters-Layer;
+}
+
 bool FArchitectBlockTarget::AlignToParent(const FArchitectBlockTarget& Parent,
     const FArchitectCut& LocalCut, FGuid Contact)
 {
@@ -1011,7 +1024,7 @@ bool FArchitectCutVolume::ClipPatch(const FProcMeshSection& Section, const TSet<
 
 // Build the shared removal volume outside the brick first. Clipping the
 // brick once per surface would discard material protected by any other side.
-static bool SubtractIntersection(FDynamicMesh3& Solid, const FArchitectCutVolume& Volume, TArray<int8>& Sources)
+static bool ApplyIntersection(FDynamicMesh3& Solid, const FArchitectCutVolume& Volume, TArray<int8>& Sources, bool bKeep)
 {
     FMinimalBoxMeshGenerator Box;
     const auto Bounds = Solid.GetBounds();
@@ -1042,11 +1055,11 @@ static bool SubtractIntersection(FDynamicMesh3& Solid, const FArchitectCutVolume
     for (double Tolerance : {double(FMathf::ZeroTolerance),1.e-8,1.e-5})
     {
         FDynamicMesh3 Result;
-        FMeshBoolean Difference(&Solid,&Tool,&Result,FMeshBoolean::EBooleanOp::Difference);
+        FMeshBoolean Difference(&Solid,&Tool,&Result,bKeep ? FMeshBoolean::EBooleanOp::Intersect : FMeshBoolean::EBooleanOp::Difference);
         Difference.TrackPerTriangleSourceMesh.Emplace();
         Difference.SnapTolerance = Tolerance;
         if (!Difference.Compute() || !Result.TriangleCount() || !Result.IsClosed()) continue;
-        if (Original-FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Result).X)<1.e-6) return false;
+        if (!bKeep && Original-FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Result).X)<1.e-6) return false;
         Sources = MoveTemp(*Difference.TrackPerTriangleSourceMesh);
         Solid = MoveTemp(Result);
         return true;
@@ -1054,7 +1067,8 @@ static bool SubtractIntersection(FDynamicMesh3& Solid, const FArchitectCutVolume
     return false;
 }
 
-static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FArchitectCutVolume& Volume)
+static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target,
+    const FArchitectCutVolume& Volume, bool bKeep = false)
 {
     if (Volume.Sides.IsEmpty() || Volume.Sides.ContainsByPredicate([](const auto& Side){ return !Side.IsValid(); })) return false;
     const auto& Local = Volume.Sides[0];
@@ -1075,15 +1089,17 @@ static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
     TArray<int8> Sources;
     if (Volume.Sides.Num()>1)
     {
-        if (!SubtractIntersection(Solid,Volume,Sources)) return false;
+        if (!ApplyIntersection(Solid,Volume,Sources,bKeep)) return false;
     }
     else if (Local.Radius)
     {
-        if (!RoundBoolean(Solid,Local,&Sources)) return false;
+        auto Side = Local;
+        if (bKeep) Side.Radius *= -1.;
+        if (!RoundBoolean(Solid,Side,&Sources)) return false;
     }
     else
     {
-        FMeshPlaneCut Cut(&Solid, Local.Origin, Local.Axis);
+        FMeshPlaneCut Cut(&Solid, Local.Origin, bKeep ? -Local.Axis : Local.Axis);
         if (!Cut.Cut() || !Solid.TriangleCount()) return false;
         if (!Solid.IsClosed()) Cut.HoleFill(ConstrainedDelaunayTriangulate<double>, false, 0);
     }
@@ -1201,11 +1217,174 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
     return true;
 }
 
+static bool CombineSolids(FDynamicMesh3& A, FDynamicMesh3& B, FMeshBoolean::EBooleanOp Op)
+{
+    for (double Tolerance : {double(FMathf::ZeroTolerance),1.e-8,1.e-5})
+    {
+        FDynamicMesh3 Result;
+        FMeshBoolean Boolean(&A,&B,&Result,Op);
+        Boolean.SnapTolerance = Tolerance;
+        if (!Boolean.Compute() || !Result.TriangleCount() || !Result.IsClosed()) continue;
+        if (FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Result).X)<1.e-6) return false;
+        A = MoveTemp(Result);
+        return true;
+    }
+    return false;
+}
+
+static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target)
+{
+    Brick.Center = Target.Center();
+    if (Target.Circle)
+    {
+        if (!Target.Circle->Grid.IsValidLayer(Target.Circle->Slot.Layer))
+        {
+            return false;
+        }
+        BuildWedge(Brick, *Target.Circle);
+        if (Target.ParentFaces)
+        {
+            const auto& Faces = *Target.ParentFaces;
+            const auto& G = Target.Circle->Grid;
+            const double Middle = (Target.Circle->Slot.Layer + .5) * G.CourseCm;
+            // Project shared vertices identically. This works even when a
+            // parent face crosses the original end of a cylinder course.
+            auto Aligned = WeldTriangles(Brick.Indices.Num(), [&](int32 I)
+            {
+                const FVector P = Brick.Vertices[Brick.Indices[I]] + Brick.Center;
+                return Faces.Project(P,G.Axis,(P-G.Origin).Dot(G.Axis)>Middle) - Brick.Center;
+            });
+            if (!Aligned.IsClosed() || !Aligned.TriangleCount()) return false;
+            for (int32 V : Aligned.VertexIndicesItr())
+            {
+                const FVector P = Aligned.GetVertex(V) + Brick.Center;
+                if ((Faces.Project(P,G.Axis,true)-Faces.Project(P,G.Axis,false)).Dot(G.Axis) <= 0.) return false;
+            }
+            // Intersect with the *same* faceted boundary the cutter used.
+            // Inner courses already inside it retain all of their geometry.
+            auto Rim = Faces.Rim.RelativeTo(Brick.Center);
+            Rim.Radius *= -1.;
+            TArray<int8> Sources;
+            if (!RoundBoolean(Aligned,Rim,&Sources,true)) return false;
+            const FArchitectCutVolume Volume(Rim);
+            WriteCut(Brick,Aligned,nullptr,&Volume,Sources);
+            Brick.bFitted = true;
+        }
+    }
+    else
+    {
+        BuildCell(Brick, Target.Cell, Target.CellGrid ? &*Target.CellGrid : nullptr);
+    }
+    if (!Target.VolumeFit) return true;
+    // Form the exact local void before clipping a guide cell to it. Never
+    // intersect individual sides independently or flatten a curved parent.
+    FDynamicMesh3 Void;
+    bool bRadialCourse = true;
+    for (const auto& Source : Target.VolumeFit->Sources)
+    {
+        if (const auto Course = Target.ParentCourse(Source.Parent))
+        {
+            if (Target.Circle && *Course != Target.Circle->Slot.Layer) continue;
+            if (Target.CellGrid && Target.Cell.RadiusMeters && ((*Course>=0)!=(Target.Cell.Center().Z>0.))) continue;
+        }
+        else bRadialCourse = false;
+        FArchitectBrickMesh Part;
+        if (Source.Strokes.IsEmpty() || !BuildFittedCell(Part,Source.Parent)) return false;
+        for (int32 I=0; I<Source.Strokes.Num(); ++I)
+            if (!TrimBrick(Part,Source.Parent,Source.Strokes[I],I==Source.Strokes.Num()-1)) return false;
+        if (!Part.Bounds.Intersect(Brick.Bounds)) continue;
+        const FVector Offset = Part.Center-Brick.Center;
+        auto Removed = WeldTriangles(Part.Indices.Num(),[&](int32 I){ return Part.Vertices[Part.Indices[I]] + Offset; });
+        if (!Removed.IsClosed()) return false;
+        if (!Void.TriangleCount()) Void = MoveTemp(Removed);
+        else if (!CombineSolids(Void,Removed,FMeshBoolean::EBooleanOp::Union)) return false;
+    }
+    if (!Void.TriangleCount()) return false;
+    auto Cell = WeldTriangles(Brick.Indices.Num(),[&](int32 I){ return Brick.Vertices[Brick.Indices[I]]; });
+    if (!Cell.IsClosed()) return false;
+    if (bRadialCourse && Target.Circle)
+    {
+        // A planet-following course owns one spherical shell. A flat cap
+        // at the pole cuts short of the shell away from the pole. Extend
+        // the side rays through the void and let its real faces close it.
+        const auto& G = Target.Circle->Grid;
+        const double Bottom = Target.Circle->Slot.Layer*G.CourseCm;
+        const double Top = Bottom+G.CourseCm;
+        double Near = Bottom, Far = Top;
+        for (int32 V : Void.VertexIndicesItr())
+        {
+            const double Height = G.Axis.Dot(Void.GetVertex(V)+Brick.Center-G.Origin);
+            Near = FMath::Min(Near,Height-.001);
+            Far = FMath::Max(Far,Height+.001);
+        }
+        for (int32 V : Cell.VertexIndicesItr())
+        {
+            const FVector Point = Cell.GetVertex(V)+Brick.Center;
+            const double Height = G.Axis.Dot(Point-G.Origin);
+            const double End = Height < (Bottom+Top)*.5 ? Near : Far;
+            Cell.SetVertex(V,Point*((G.Axis.Dot(G.Origin)+End)/G.Axis.Dot(Point))-Brick.Center);
+        }
+    }
+    // A sphere course and a cutter use independent tessellations. Give the
+    // coincident skin to the original cutter, keeping angular edges fixed.
+    if (Target.CellGrid && Target.CellGrid->bSphere)
+    {
+        const FVector O = Target.CellGrid->Point(FVector::ZeroVector)-Brick.Center;
+        if (bRadialCourse && Target.Cell.RadiusMeters)
+        {
+            // The equator of a level sphere touches the parent shell only
+            // at the pole. Keep each meridian fixed while continuing its
+            // equatorial edge through the curved parent boundary.
+            const FVector Up = Target.CellGrid->BodyFromGrid.GetUnitAxis(EAxis::Z);
+            const double Sign = FMath::Sign(Target.Cell.Center().Z);
+            double Edge = 0.;
+            for (int32 V : Void.VertexIndicesItr())
+                Edge = FMath::Min(Edge,Sign*Up.Dot(Void.GetVertex(V)-O)-.001);
+            for (int32 V : Cell.VertexIndicesItr())
+            {
+                const FVector Ray = Cell.GetVertex(V)-O;
+                if (FMath::Abs(Up.Dot(Ray))>.0001 || !Edge) continue;
+                const double R = Ray.Length();
+                if (FMath::Abs(Edge)>=R) return false;
+                Cell.SetVertex(V,O+Ray.GetSafeNormal()*FMath::Sqrt(R*R-Edge*Edge)+Up*(Sign*Edge));
+            }
+        }
+        const auto& Source = Target.VolumeFit->Sources[0];
+        for (const auto& Side : Source.Strokes.Last().Sides)
+        {
+            if (!Side.Radius || !Side.Axis.IsZero() || !(Side.Origin+Source.Parent.Center()).Equals(O+Brick.Center,.01)) continue;
+            for (int32 V : Cell.VertexIndicesItr())
+            {
+                const FVector Ray = Cell.GetVertex(V)-O;
+                if (FMath::IsNearlyEqual(Ray.Length(),FMath::Abs(Side.Radius),.01))
+                    Cell.SetVertex(V,Cell.GetVertex(V)-Ray.GetSafeNormal()*FMath::Sign(Side.Radius)*(2.*SphereToleranceCm));
+            }
+        }
+    }
+    if (!CombineSolids(Cell,Void,FMeshBoolean::EBooleanOp::Intersect)) return false;
+    FMeshConnectedComponents Components(&Cell);
+    Components.FindConnectedTriangles();
+    if (Components.Num()!=1) return false;
+    WriteCut(Brick,Cell,nullptr);
+    Brick.bFitted = true;
+    return true;
+}
+
+static bool SameFit(const TSharedPtr<const FArchitectVolumeFit>& A, const TSharedPtr<const FArchitectVolumeFit>& B)
+{
+    if (A==B) return true;
+    if (!A || !B || A->Sources.Num()!=B->Sources.Num()) return false;
+    for (int32 I=0; I<A->Sources.Num(); ++I)
+        if (A->Sources[I].Piece!=B->Sources[I].Piece || A->Sources[I].Strokes.Num()!=B->Sources[I].Strokes.Num()) return false;
+    return true;
+}
+
 bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& PlanetFrame,
     const FArchitectBlockTarget& Target)
 {
     const FObjectKey PlanetKey(&Planet);
     if (PreparedPlanet == PlanetKey && PreparedTarget && *PreparedTarget == Target
+        && SameFit(PreparedTarget->VolumeFit,Target.VolumeFit)
         && (PreparedTarget->ParentFaces == Target.ParentFaces ||
             (PreparedTarget->ParentFaces && Target.ParentFaces &&
              PreparedTarget->ParentFaces->Contact == Target.ParentFaces->Contact)))
@@ -1225,47 +1404,7 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
     }
 
     auto Brick = MakeShared<FArchitectBrickMesh>();
-    Brick->Center = Target.Center();
-    if (Target.Circle)
-    {
-        if (!Target.Circle->Grid.IsValidLayer(Target.Circle->Slot.Layer))
-        {
-            return false;
-        }
-        BuildWedge(*Brick, *Target.Circle);
-        if (Target.ParentFaces)
-        {
-            const auto& Faces = *Target.ParentFaces;
-            const auto& G = Target.Circle->Grid;
-            const double Middle = (Target.Circle->Slot.Layer + .5) * G.CourseCm;
-            // Project shared vertices identically. This works even when a
-            // parent face crosses the original end of a cylinder course.
-            auto Aligned = WeldTriangles(Brick->Indices.Num(), [&](int32 I)
-            {
-                const FVector P = Brick->Vertices[Brick->Indices[I]] + Brick->Center;
-                return Faces.Project(P,G.Axis,(P-G.Origin).Dot(G.Axis)>Middle) - Brick->Center;
-            });
-            if (!Aligned.IsClosed() || !Aligned.TriangleCount()) return false;
-            for (int32 V : Aligned.VertexIndicesItr())
-            {
-                const FVector P = Aligned.GetVertex(V) + Brick->Center;
-                if ((Faces.Project(P,G.Axis,true)-Faces.Project(P,G.Axis,false)).Dot(G.Axis) <= 0.) return false;
-            }
-            // Intersect with the *same* faceted boundary the cutter used.
-            // Inner courses already inside it retain all of their geometry.
-            auto Rim = Faces.Rim.RelativeTo(Brick->Center);
-            Rim.Radius *= -1.;
-            TArray<int8> Sources;
-            if (!RoundBoolean(Aligned,Rim,&Sources,true)) return false;
-            const FArchitectCutVolume Volume(Rim);
-            WriteCut(*Brick,Aligned,nullptr,&Volume,Sources);
-            Brick->bFitted = true;
-        }
-    }
-    else
-    {
-        BuildCell(*Brick, Target.Cell, Target.CellGrid ? &*Target.CellGrid : nullptr);
-    }
+    if (!BuildFittedCell(*Brick,Target)) return false;
     // Prevent two unconfirmed pieces on different grids from claiming the same space.
     for (const auto& Entry : Pending)
     {
@@ -1353,6 +1492,14 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
     {
         const FOperand& Operand = Neighbors[Index];
         const AActor* Other = Operand.Actor;
+        // These retained solids are complementary by construction. Repeating
+        // the difference at coincident facets can introduce slivers.
+        if (Target.VolumeFit && Target.VolumeFit->Sources.ContainsByPredicate([&](const auto& S)
+            { return S.Parent == Operand.Address && S.Piece == State->Accepted.FindChecked(Operand.Address).Id; }))
+        {
+            if (Other) Brick->FittedAgainst.Add(FObjectKey(Other));
+            continue;
+        }
         const bool bOrdinary = !Operand.Address.GridId().IsValid() && State->Stored
             && State->Stored->Cells.Contains(Operand.Address.Cell);
         const auto* Section = Other && !bOrdinary
@@ -1463,6 +1610,7 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
             return false;
         }
         const FVector Origin = Brick->SkinTriangles ? Target.CellGrid->Point(FVector::ZeroVector) : FVector::ZeroVector;
+        FittedAgainst.Append(Brick->FittedAgainst);
         WriteCut(*Brick, *Solid, Brick->SkinTriangles ? &Origin : nullptr);
         Brick->bFitted = true;
         Brick->FittedAgainst = MoveTemp(FittedAgainst);
