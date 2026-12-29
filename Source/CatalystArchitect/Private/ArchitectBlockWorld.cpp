@@ -600,6 +600,64 @@ void VisitBuckets(const FBox& Bounds, Visit VisitBucket)
 }
 }
 
+FVector FArchitectParentFaces::Project(const FVector& Point, const FVector& Axis, bool bFar) const
+{
+    const FPlane& Face = bFar ? Far : Near;
+    return Point - Axis * (Face.PlaneDot(Point) / Face.GetNormal().Dot(Axis));
+}
+
+bool FArchitectBlockTarget::AlignToParent(const FArchitectBlockTarget& Parent,
+    const FArchitectCut& LocalCut, FGuid Contact)
+{
+    if (!Circle || !LocalCut.IsValid() || LocalCut.Radius >= 0. || Parent.GridId() == GridId()
+        || !LocalCut.Axis.Equals(Circle->Grid.Axis, 1.e-7)
+        || !FMath::IsNearlyEqual(-LocalCut.Radius, Circle->Grid.GuideRadius, .001)) return false;
+    const FVector Axis = Circle->Grid.Axis;
+    auto Faces = MakeShared<FArchitectParentFaces>();
+    Faces->Contact = Contact;
+    Faces->Rim = LocalCut;
+    Faces->Rim.Origin += Parent.Center();
+    if (Faces->Rim.Radial(Circle->Grid.Origin - Faces->Rim.Origin).Length() > .01) return false;
+
+    // A side of a cube-map column is a plane through the grid origin. Its
+    // opposite face has its own normal. Inherit both, including their taper.
+    double Best = 0.;
+    const auto Consider = [&](FPlane A, FPlane B)
+    {
+        const double Match = FMath::Min(FMath::Abs(A.GetNormal().Dot(Axis)), FMath::Abs(B.GetNormal().Dot(Axis)));
+        if (Match <= Best) return;
+        Best = Match;
+        Faces->Near = A;
+        Faces->Far = B;
+    };
+    if (Parent.Circle)
+    {
+        const auto& G = Parent.Circle->Grid;
+        const double Z = Parent.Circle->Slot.Layer * G.CourseCm;
+        Consider(FPlane(G.Point(0.,0.,Z),G.Axis), FPlane(G.Point(0.,0.,Z+G.CourseCm),G.Axis));
+    }
+    else if (Parent.Cell.RadiusMeters > 0)
+    {
+        const auto& C = Parent.Cell;
+        const FTransform Frame = Parent.CellGrid ? Parent.CellGrid->BodyFromGrid : FTransform::Identity;
+        const auto Face = [&](int32 U, int32 V, int32 DU, int32 DV)
+        {
+            const FVector A = C.Point(U,V,1.);
+            const FVector B = C.Point(U+DU,V+DV,1.);
+            return FPlane(Frame.GetTranslation(), Frame.TransformVectorNoScale(A.Cross(B).GetSafeNormal(UE_DOUBLE_SMALL_NUMBER)));
+        };
+        Consider(Face(C.U,C.V,0,1), Face(C.U+1,C.V,0,1));
+        Consider(Face(C.U,C.V,1,0), Face(C.U,C.V+1,1,0));
+    }
+    // A radial floor or a glancing cut has no compatible planar pair.
+    if (Best < UE_DOUBLE_SQRT_2 * .5) return false;
+    const FVector P = Parent.Center();
+    const FVector Delta = Faces->Project(P,Axis,true) - Faces->Project(P,Axis,false);
+    if (Delta.Dot(Axis) < 0.) Swap(Faces->Near,Faces->Far);
+    ParentFaces = MoveTemp(Faces);
+    return true;
+}
+
 int32 FArchitectCell::Resolution(int32 Radius)
 {
     return static_cast<int32>(FMath::RoundUpToPowerOfTwo(static_cast<uint32>(Radius * 3 / 2 + 1)));
@@ -1147,7 +1205,10 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
     const FArchitectBlockTarget& Target)
 {
     const FObjectKey PlanetKey(&Planet);
-    if (PreparedPlanet == PlanetKey && PreparedTarget && *PreparedTarget == Target)
+    if (PreparedPlanet == PlanetKey && PreparedTarget && *PreparedTarget == Target
+        && (PreparedTarget->ParentFaces == Target.ParentFaces ||
+            (PreparedTarget->ParentFaces && Target.ParentFaces &&
+             PreparedTarget->ParentFaces->Contact == Target.ParentFaces->Contact)))
     {
         return PreparedMesh.IsValid();
     }
@@ -1172,6 +1233,34 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
             return false;
         }
         BuildWedge(*Brick, *Target.Circle);
+        if (Target.ParentFaces)
+        {
+            const auto& Faces = *Target.ParentFaces;
+            const auto& G = Target.Circle->Grid;
+            const double Middle = (Target.Circle->Slot.Layer + .5) * G.CourseCm;
+            // Project shared vertices identically. This works even when a
+            // parent face crosses the original end of a cylinder course.
+            auto Aligned = WeldTriangles(Brick->Indices.Num(), [&](int32 I)
+            {
+                const FVector P = Brick->Vertices[Brick->Indices[I]] + Brick->Center;
+                return Faces.Project(P,G.Axis,(P-G.Origin).Dot(G.Axis)>Middle) - Brick->Center;
+            });
+            if (!Aligned.IsClosed() || !Aligned.TriangleCount()) return false;
+            for (int32 V : Aligned.VertexIndicesItr())
+            {
+                const FVector P = Aligned.GetVertex(V) + Brick->Center;
+                if ((Faces.Project(P,G.Axis,true)-Faces.Project(P,G.Axis,false)).Dot(G.Axis) <= 0.) return false;
+            }
+            // Intersect with the *same* faceted boundary the cutter used.
+            // Inner courses already inside it retain all of their geometry.
+            auto Rim = Faces.Rim.RelativeTo(Brick->Center);
+            Rim.Radius *= -1.;
+            TArray<int8> Sources;
+            if (!RoundBoolean(Aligned,Rim,&Sources,true)) return false;
+            const FArchitectCutVolume Volume(Rim);
+            WriteCut(*Brick,Aligned,nullptr,&Volume,Sources);
+            Brick->bFitted = true;
+        }
     }
     else
     {

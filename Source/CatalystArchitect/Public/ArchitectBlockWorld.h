@@ -78,11 +78,24 @@ struct CATALYSTARCHITECT_API FArchitectSurveyCellGrid
     TOptional<FArchitectCell> AcrossFace(const FArchitectCell& From, const FVector& Hit, const FVector& Normal) const;
 };
 
+// The contact is used only to authorize placement. Geometry is resolved from
+// the immutable parent cell and cut, even after the contact has been removed.
+struct CATALYSTARCHITECT_API FArchitectParentFaces
+{
+    FGuid Contact;
+    FPlane Near, Far;
+    FArchitectCut Rim;
+    FVector Project(const FVector& Point, const FVector& Axis, bool bFar) const;
+};
+
 struct CATALYSTARCHITECT_API FArchitectBlockTarget
 {
     FArchitectCell Cell;
     TOptional<FArchitectCircleTarget> Circle;
     TOptional<FArchitectSurveyCellGrid> CellGrid;
+    TSharedPtr<const FArchitectParentFaces> ParentFaces;
+
+    bool AlignToParent(const FArchitectBlockTarget& Parent, const FArchitectCut& LocalCut, FGuid Contact);
 
     FVector Center() const
     {
