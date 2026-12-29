@@ -1280,9 +1280,11 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
     // intersect individual sides independently or flatten a curved parent.
     FDynamicMesh3 Void;
     bool bRadialCourse = true;
+    double CoreEquator = 0.;
     for (const auto& Source : Target.VolumeFit->Sources)
     {
-        if (const auto Course = Target.ParentCourse(Source.Parent))
+        const auto Course = Target.ParentCourse(Source.Parent);
+        if (Course)
         {
             if (Target.Circle && *Course != Target.Circle->Slot.Layer) continue;
             if (Target.CellGrid && Target.Cell.RadiusMeters && ((*Course>=0)!=(Target.Cell.Center().Z>0.))) continue;
@@ -1293,6 +1295,15 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
         for (int32 I=0; I<Source.Strokes.Num(); ++I)
             if (!TrimBrick(Part,Source.Parent,Source.Strokes[I],!Source.bWhole && I==Source.Strokes.Num()-1)) return false;
         if (!Part.Bounds.Intersect(Brick.Bounds)) continue;
+        // The core spans both hemispheres. Only the upper course extends
+        // below the tangent plane. Including the bottom of a lower course
+        // here would move the shared edge by an entire block.
+        if (Course && *Course >= 0 && Target.CellGrid && !Target.Cell.RadiusMeters)
+        {
+            const FVector Up = Target.CellGrid->BodyFromGrid.GetUnitAxis(EAxis::Z);
+            for (const FVector& V : Part.Vertices)
+                CoreEquator = FMath::Min(CoreEquator,Up.Dot(V+Part.Center-Brick.Center)-.001);
+        }
         // A plane aligned to a planet slot already has the exact same
         // boundary. Keep the parent's remainder without intersecting
         // two coincident copies of every face.
@@ -1341,16 +1352,18 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
     if (Target.CellGrid && Target.CellGrid->bSphere)
     {
         const FVector O = Target.CellGrid->Point(FVector::ZeroVector)-Brick.Center;
-        if (bRadialCourse && Target.Cell.RadiusMeters)
+        if (bRadialCourse)
         {
             // The equator of a level sphere touches the parent shell only
             // at the pole. Keep each meridian fixed while continuing its
-            // equatorial edge through the curved parent boundary.
+            // equatorial edge through the curved parent boundary. The core
+            // shares those vertices with layer one on both sides.
             const FVector Up = Target.CellGrid->BodyFromGrid.GetUnitAxis(EAxis::Z);
-            const double Sign = FMath::Sign(Target.Cell.Center().Z);
-            double Edge = 0.;
-            for (int32 V : Void.VertexIndicesItr())
-                Edge = FMath::Min(Edge,Sign*Up.Dot(Void.GetVertex(V)-O)-.001);
+            const double Sign = Target.Cell.RadiusMeters ? FMath::Sign(Target.Cell.Center().Z) : 1.;
+            double Edge = CoreEquator;
+            if (Target.Cell.RadiusMeters)
+                for (int32 V : Void.VertexIndicesItr())
+                    Edge = FMath::Min(Edge,Sign*Up.Dot(Void.GetVertex(V)-O)-.001);
             for (int32 V : Cell.VertexIndicesItr())
             {
                 const FVector Ray = Cell.GetVertex(V)-O;
@@ -1386,6 +1399,68 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
     Brick.bFitted = true;
     return true;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSphereCoreFitTest, "Catalyst.Architect.Blocks.SphereCoreFit",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectSphereCoreFitTest::RunTest(const FString&)
+{
+    // Recorded FirstPlanet projection across the -512 m seam. Both original
+    // cells were completely removed, so the core and shells share one void.
+    const FQuat Rotation(.722693581514,-.292144891450,.626371752385,.004876212821);
+    const FVector Pole(124184.0783,-51329.0148,-29621.0558);
+    FArchitectBlockTarget Target{};
+    Target.CellGrid = FArchitectSurveyCellGrid{FGuid::NewGuid(),FTransform(Rotation.GetNormalized(),Pole),
+        FIntPoint::ZeroValue,true,{}};
+    auto Fit = MakeShared<FArchitectVolumeFit>();
+    const auto Volume = [](const FArchitectBrickMesh& Mesh)
+    {
+        double Sum = 0.;
+        const auto V = [&](int32 I) { return Mesh.Vertices[Mesh.Indices[I]]; };
+        for (int32 I=0; I<Mesh.Indices.Num(); I+=3)
+            Sum += V(I).Dot(V(I+1).Cross(V(I+2)));
+        return FMath::Abs(Sum)/6.;
+    };
+    double Remaining = 0.;
+    for (int32 U : {1203,1204})
+    {
+        FArchitectBlockTarget Parent{{0,1376,U,1559},{}};
+        FArchitectBrickMesh Original;
+        if (!TestTrue(TEXT("Original volume"),BuildFittedCell(Original,Parent))) return false;
+        Remaining += Volume(Original);
+        Fit->Sources.Add({FGuid::NewGuid(),Parent,{},true});
+    }
+    Target.VolumeFit = Fit;
+    // A narrow eighth slot straddles the -X/-Y cube seam. Uniform face
+    // samples alone miss its corner between the core and the polar cap.
+    const FArchitectCell Slots[] = {{3,1,0,1},{4,1,0,0},{3,2,0,2},{3,2,1,2},{3,2,0,3},{3,2,1,3},
+        {},{1,1,1,1}};
+    for (const auto& Slot : Slots)
+    {
+        Target.Cell = Slot;
+        FArchitectBrickMesh Part;
+        if (!TestTrue(TEXT("Complete fitted slot"),BuildFittedCell(Part,Target))) return false;
+        Remaining -= Volume(Part);
+    }
+    if (!TestTrue(*FString::Printf(TEXT("Core and shells recover both cells (delta %.6f cm3)"),Remaining),
+        FMath::Abs(Remaining)<.001)) return false;
+
+    // A second layer can be listed first after sorting by piece ID.
+    Target.Cell = {};
+    Fit->Sources.SetNum(1);
+    auto Below = Fit->Sources[0];
+    Below.Piece = FGuid::NewGuid();
+    --Below.Parent.Cell.RadiusMeters;
+    Fit->Sources.Add(Below);
+    FArchitectBrickMesh UpperFirst, LowerFirst;
+    if (!TestTrue(TEXT("Core across two courses"),BuildFittedCell(UpperFirst,Target))) return false;
+    Fit->Sources.Swap(0,1);
+    if (!TestTrue(TEXT("Core with lower course first"),BuildFittedCell(LowerFirst,Target))) return false;
+    return TestTrue(TEXT("Source order preserves core volume"),
+        FMath::Abs(Volume(UpperFirst)-Volume(LowerFirst))<.001);
+}
+#endif
 
 static bool SameFit(const TSharedPtr<const FArchitectVolumeFit>& A, const TSharedPtr<const FArchitectVolumeFit>& B)
 {
