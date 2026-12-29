@@ -1289,10 +1289,21 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
         }
         else bRadialCourse = false;
         FArchitectBrickMesh Part;
-        if (Source.Strokes.IsEmpty() || !BuildFittedCell(Part,Source.Parent)) return false;
+        if ((!Source.bWhole && Source.Strokes.IsEmpty()) || !BuildFittedCell(Part,Source.Parent)) return false;
         for (int32 I=0; I<Source.Strokes.Num(); ++I)
-            if (!TrimBrick(Part,Source.Parent,Source.Strokes[I],I==Source.Strokes.Num()-1)) return false;
+            if (!TrimBrick(Part,Source.Parent,Source.Strokes[I],!Source.bWhole && I==Source.Strokes.Num()-1)) return false;
         if (!Part.Bounds.Intersect(Brick.Bounds)) continue;
+        // A plane aligned to a planet slot already has the exact same
+        // boundary. Keep the parent's remainder without intersecting
+        // two coincident copies of every face.
+        if (Target.VolumeFit->Sources.Num()==1 && Source.bWhole && !Source.Parent.GridId().IsValid()
+            && Target.CellGrid && !Target.CellGrid->bSphere && Target.Cell==Source.Parent.Cell
+            && Target.CellGrid->BodyFromGrid.Equals(FTransform::Identity))
+        {
+            Brick = MoveTemp(Part);
+            Brick.bFitted = true;
+            return true;
+        }
         const FVector Offset = Part.Center-Brick.Center;
         auto Removed = WeldTriangles(Part.Indices.Num(),[&](int32 I){ return Part.Vertices[Part.Indices[I]] + Offset; });
         if (!Removed.IsClosed()) return false;
@@ -1349,16 +1360,22 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
                 Cell.SetVertex(V,O+Ray.GetSafeNormal()*FMath::Sqrt(R*R-Edge*Edge)+Up*(Sign*Edge));
             }
         }
-        const auto& Source = Target.VolumeFit->Sources[0];
-        for (const auto& Side : Source.Strokes.Last().Sides)
+        for (const auto& Source : Target.VolumeFit->Sources)
         {
-            if (!Side.Radius || !Side.Axis.IsZero() || !(Side.Origin+Source.Parent.Center()).Equals(O+Brick.Center,.01)) continue;
+            if (Source.bWhole) continue;
+            const auto* Rim = Source.Strokes.Last().Sides.FindByPredicate([&](const auto& Side)
+            {
+                return Side.Radius && Side.Axis.IsZero() && (Side.Origin+Source.Parent.Center()).Equals(O+Brick.Center,.01);
+            });
+            if (!Rim) continue;
+            const auto& Side = *Rim;
             for (int32 V : Cell.VertexIndicesItr())
             {
                 const FVector Ray = Cell.GetVertex(V)-O;
                 if (FMath::IsNearlyEqual(Ray.Length(),FMath::Abs(Side.Radius),.01))
                     Cell.SetVertex(V,Cell.GetVertex(V)-Ray.GetSafeNormal()*FMath::Sign(Side.Radius)*(2.*SphereToleranceCm));
             }
+            break;
         }
     }
     if (!CombineSolids(Cell,Void,FMeshBoolean::EBooleanOp::Intersect)) return false;
@@ -1375,7 +1392,7 @@ static bool SameFit(const TSharedPtr<const FArchitectVolumeFit>& A, const TShare
     if (A==B) return true;
     if (!A || !B || A->Sources.Num()!=B->Sources.Num()) return false;
     for (int32 I=0; I<A->Sources.Num(); ++I)
-        if (A->Sources[I].Piece!=B->Sources[I].Piece || A->Sources[I].Strokes.Num()!=B->Sources[I].Strokes.Num()) return false;
+        if (A->Sources[I].Piece!=B->Sources[I].Piece || A->Sources[I].Reference()!=B->Sources[I].Reference()) return false;
     return true;
 }
 
@@ -1494,8 +1511,9 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
         const AActor* Other = Operand.Actor;
         // These retained solids are complementary by construction. Repeating
         // the difference at coincident facets can introduce slivers.
-        if (Target.VolumeFit && Target.VolumeFit->Sources.ContainsByPredicate([&](const auto& S)
-            { return S.Parent == Operand.Address && S.Piece == State->Accepted.FindChecked(Operand.Address).Id; }))
+        const auto* Accepted = State->Accepted.Find(Operand.Address);
+        if (Target.VolumeFit && Accepted && Target.VolumeFit->Sources.ContainsByPredicate([&](const auto& S)
+            { return S.Parent == Operand.Address && S.Piece == Accepted->Id; }))
         {
             if (Other) Brick->FittedAgainst.Add(FObjectKey(Other));
             continue;

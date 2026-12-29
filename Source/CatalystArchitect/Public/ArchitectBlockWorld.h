@@ -136,6 +136,9 @@ struct FArchitectVolumeFit
         FGuid Piece;
         FArchitectBlockTarget Parent;
         TArray<FArchitectCutVolume> Strokes;
+        // The entire remaining parent, after all previous trims.
+        bool bWhole = false;
+        int32 Reference() const { return bWhole ? 0 : Strokes.Num(); }
     };
     TArray<FSource> Sources;
 };
