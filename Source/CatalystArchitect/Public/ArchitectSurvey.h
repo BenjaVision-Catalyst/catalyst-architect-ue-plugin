@@ -72,6 +72,9 @@ struct CATALYSTARCHITECT_API FArchitectSurveySetGuide
     double SetAtSeconds = 0.;
     UPROPERTY()
     FGuid Id;
+
+    /** One body-fixed frame for both placement and cuts made with this guide. */
+    FArchitectBlockTarget GridFrame(FGuid MountPiece) const;
 };
 
 USTRUCT()

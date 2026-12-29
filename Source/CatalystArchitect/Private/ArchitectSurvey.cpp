@@ -510,11 +510,36 @@ TOptional<double> FArchitectSurveySession::GetClearHoldProgress(double Now) cons
     return {};
 }
 
+FArchitectBlockTarget FArchitectSurveySetGuide::GridFrame(FGuid MountPiece) const
+{
+    FArchitectBlockTarget Target{};
+    if (Guide.Shape == EArchitectSurveyShape::SinglePlane)
+    {
+        Target.Cell = FArchitectCell::At(Guide.Anchor);
+        Target.CellGrid = FArchitectSurveyCellGrid{Id,
+            FTransform(Guide.Tilt, Guide.Anchor - Guide.Tilt.RotateVector(Guide.Anchor)),
+            Guide.TiltDegrees, false, MountPiece};
+        return Target;
+    }
+    const FVector Axis = Guide.OrientedNormal();
+    const bool bSphere = Guide.Shape == EArchitectSurveyShape::Sphere;
+    const FVector Centre = bSphere ? Guide.Anchor : Guide.OrientedPoint(Guide.Anchor);
+    const FVector FirstRay = (Guide.TracePoint(1.) - Centre).GetSafeNormal();
+    if (bSphere)
+        Target.CellGrid = FArchitectSurveyCellGrid{Id,
+            FTransform(FRotationMatrix::MakeFromXZ(FirstRay, Axis).ToQuat(), Centre),
+            Guide.TiltDegrees, true, MountPiece};
+    else
+        Target.Circle = FArchitectCircleTarget{{Id, Centre - Axis * FArchitectCircleGrid::CourseCm,
+            Axis, FirstRay, Guide.RadiusCm(), Guide.TiltDegrees,
+            Axis.Dot(Guide.AimOrigin().GetSafeNormal()) >= .99985, MountPiece}, {}};
+    return Target;
+}
+
 TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCircle(const FVector& BodySurfacePoint,
     const FArchitectBlockTarget* ExcludedGrid, bool bIncludeLevel) const
 {
     constexpr double HalfBlockCm = CourseCm * .5;
-    constexpr double MinimumLevelAlignment = .99985;
     TOptional<FArchitectSurveyCircleSnap> Best;
     double BestDistanceSquared = TNumericLimits<double>::Max();
     ForEachProjection([&](const FArchitectSurveyProjection& Projection)
@@ -528,8 +553,8 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
                 continue;
             }
             const FVector Normal = Guide.OrientedNormal();
-            const bool bLevel = FVector::DotProduct(Normal, Guide.AimOrigin().GetSafeNormal()) >= MinimumLevelAlignment;
-            if (!bIncludeLevel && bLevel)
+            const auto Grid = Set.GridFrame(Projection.MountPiece).Circle->Grid;
+            if (!bIncludeLevel && Grid.bPlanetFollowing)
             {
                 continue;
             }
@@ -550,10 +575,7 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
             const double DistanceSquared = FVector::DistSquared(Point, BodySurfacePoint);
             if (DistanceSquared < BestDistanceSquared && (Projection.OptimalRangeCm == 0. || Projection.Reaches(Point)))
             {
-                Best = FArchitectSurveyCircleSnap{Point, {Set.Id,
-                    Centre - Normal * FArchitectCircleGrid::CourseCm,
-                    Normal, (Guide.TracePoint(1.) - Centre).GetSafeNormal(), Radius, Guide.TiltDegrees, bLevel,
-                    Projection.MountPiece}};
+                Best = FArchitectSurveyCircleSnap{Point, Grid};
                 BestDistanceSquared = DistanceSquared;
             }
         }
@@ -576,9 +598,7 @@ TOptional<FArchitectSurveyCellSnap> FArchitectSurveySession::SnapToMountedPlane(
             {
                 continue;
             }
-            const FArchitectSurveyCellGrid Grid{Set.Id,
-                FTransform(Guide.Tilt, Guide.Anchor - Guide.Tilt.RotateVector(Guide.Anchor)), Guide.TiltDegrees,
-                false, Projection.MountPiece};
+            const auto Grid = *Set.GridFrame(Projection.MountPiece).CellGrid;
             const FVector At = Grid.SourcePoint(BodySurfacePoint);
             // Extend the same grid in both directions, even beyond the indicator.
             // Keep the snapped ray on the original course for grid addressing.
@@ -619,10 +639,7 @@ TOptional<FArchitectSurveyCellSnap> FArchitectSurveySession::SnapToMountedSphere
             {
                 const FVector Point = Guide.Anchor + Offset * (Radius / Distance);
                 if (Projection.OptimalRangeCm != 0. && !Projection.Reaches(Point)) continue;
-                const FVector FirstRay = (Guide.TracePoint(1.) - Guide.Anchor).GetSafeNormal();
-                const FQuat Orientation = FRotationMatrix::MakeFromXZ(FirstRay, Guide.OrientedNormal()).ToQuat();
-                Best = FArchitectSurveyCellSnap{Point,
-                    {Set.Id, FTransform(Orientation, Guide.Anchor), Guide.TiltDegrees, true, Projection.MountPiece}};
+                Best = FArchitectSurveyCellSnap{Point, *Set.GridFrame(Projection.MountPiece).CellGrid};
                 BestDistance = Gap;
             }
         }
