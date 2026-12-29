@@ -87,7 +87,7 @@ void AddTraceSegment(TArray<FCanvasUVTri>& Triangles, const FVector& A, const FV
 
 void GuideStroke(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSurveyGuide& Guide, int32 Stroke,
     TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color, float Opacity, double GlowScale,
-    const FVector* MountPoint)
+    const FVector* MountPoint, const FArchitectSurveyProjection* Tool)
 {
     if (!Canvas.Canvas)
     {
@@ -119,6 +119,11 @@ void GuideStroke(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchi
     {
         const double Fraction = double(Index) / Segments;
         const FVector Point = Guide.TracePoint(Fraction, Stroke);
+        if (Tool && !Tool->Reaches(Point))
+        {
+            PreviousRow = PreviousBeamVertex = INDEX_NONE;
+            continue;
+        }
         const FVector Centre = Project(Point);
         const FVector Screen = Canvas.Project(Centre, true);
         const FVector Axial = Guide.GlowDirection(Point);
@@ -159,13 +164,13 @@ void GuideStroke(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchi
 
 void Guide(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchitectSurveyGuide& Survey,
     TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color, float Opacity, double GlowScale,
-    const FVector* MountPoint)
+    const FVector* MountPoint, const FArchitectSurveyProjection* Tool)
 {
-    GuideStroke(Canvas, Haze, Survey, 0, Project, Color, Opacity, GlowScale, MountPoint);
+    GuideStroke(Canvas, Haze, Survey, 0, Project, Color, Opacity, GlowScale, MountPoint, Tool);
     for (int32 Stroke = 1; Stroke < Survey.TraceCount(); ++Stroke)
     {
         GuideStroke(Canvas, Haze, Survey, Stroke, Project, Color.CopyWithNewOpacity(Color.A * .55f),
-            Opacity, GlowScale, nullptr);
+            Opacity, GlowScale, nullptr, Tool);
     }
 }
 }
@@ -177,16 +182,21 @@ const FArchitectSurveySetGuide* ArchitectSurveyDraw::PickGuide(const FArchitectS
     const double RadiusSquared = FMath::Square(RadiusPixels);
     double BestDistance = RadiusSquared;
     double BestDepth = 0.;
-    const auto Consider = [&](const FArchitectSurveySetGuide& Set)
+    const auto Consider = [&](const FArchitectSurveySetGuide& Set, const FArchitectSurveyProjection* Tool)
     {
         const auto& Guide = Set.Guide;
         const int32 Segments = Guide.TraceSegments();
         for (int32 Stroke = 0; Stroke < Guide.TraceCount(); ++Stroke)
         {
-            FVector Previous = ToScreen(Guide.TracePoint(0., Stroke));
+            const auto ScreenPoint = [&](double Fraction)
+            {
+                const FVector Point = Guide.TracePoint(Fraction, Stroke);
+                return Tool && !Tool->Reaches(Point) ? FVector::ZeroVector : ToScreen(Point);
+            };
+            FVector Previous = ScreenPoint(0.);
             for (int32 Step = 1; Step <= Segments; ++Step)
             {
-                const FVector Screen = ToScreen(Guide.TracePoint(double(Step) / Segments, Stroke));
+                const FVector Screen = ScreenPoint(double(Step) / Segments);
                 if (IsVisibleSegment(Previous, Screen))
                 {
                     const FVector2D Start(Previous);
@@ -210,13 +220,13 @@ const FArchitectSurveySetGuide* ArchitectSurveyDraw::PickGuide(const FArchitectS
     };
     for (const auto& Guide : Survey.GetLockedGuides())
     {
-        Consider(Guide);
+        Consider(Guide, Survey.ToolProjection());
     }
     for (const auto& Projection : Survey.GetProjections())
     {
         for (const auto& Guide : Projection.Guides)
         {
-            Consider(Guide);
+            Consider(Guide, nullptr);
         }
     }
     return Pointed;
@@ -225,12 +235,12 @@ const FArchitectSurveySetGuide* ArchitectSurveyDraw::PickGuide(const FArchitectS
 void ArchitectSurveyDraw::Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Survey,
     TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color)
 {
-    Guide(Canvas, Haze, Survey, Project, Color, .17f, 1., nullptr);
+    Guide(Canvas, Haze, Survey, Project, Color, .17f, 1., nullptr, nullptr);
 }
 
 void ArchitectSurveyDraw::SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveySetGuide& Survey,
     TFunctionRef<FVector(const FVector&)> Project, const FColors& Colors, double Now, bool bCursorAligned,
-    const FVector* MountPoint)
+    const FVector* MountPoint, const FArchitectSurveyProjection* Tool)
 {
     const double Elapsed = Now - Survey.SetAtSeconds;
     if (Elapsed < FlashSeconds)
@@ -238,13 +248,13 @@ void ArchitectSurveyDraw::SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitec
         const double Flash = 1. - FMath::SmoothStep(FlashPauseSeconds, FlashSeconds, Elapsed);
         const FLinearColor Color = FMath::Lerp(Colors.Laser, Colors.Cursor.CopyWithNewOpacity(1.f), Flash);
         Guide(Canvas, Haze, Survey.Guide, Project, Color,
-            FMath::Lerp(.12f, .68f, Flash), FMath::Lerp(1., 2.6, Flash), MountPoint);
+            FMath::Lerp(.12f, .68f, Flash), FMath::Lerp(1., 2.6, Flash), MountPoint, Tool);
         return;
     }
     const double Phase = (Elapsed - FlashSeconds) * (2. * UE_DOUBLE_PI / PulseSeconds);
     const double Pulse = bCursorAligned ? .5 - .5 * FMath::Cos(Phase) : 0.;
     const FLinearColor Color = FMath::Lerp(Colors.Laser, Colors.Cursor, Pulse);
-    Guide(Canvas, Haze, Survey.Guide, Project, Color, FMath::Lerp(.12f, .22f, Pulse), 1., MountPoint);
+    Guide(Canvas, Haze, Survey.Guide, Project, Color, FMath::Lerp(.12f, .22f, Pulse), 1., MountPoint, Tool);
 }
 
 AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haze)

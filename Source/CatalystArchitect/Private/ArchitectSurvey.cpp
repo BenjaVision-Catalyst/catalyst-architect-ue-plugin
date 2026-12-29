@@ -234,7 +234,7 @@ FArchitectSurveySetGuide* FArchitectSurveySession::FindGuide(const FGuid& Id)
         return nullptr;
     }
     const auto Matches = [&](const FArchitectSurveySetGuide& Guide) { return Guide.Id == Id; };
-    if (auto* Set = Locked.FindByPredicate(Matches))
+    if (auto* Set = Tool.Guides.FindByPredicate(Matches))
     {
         return Set;
     }
@@ -471,15 +471,15 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
     if (Now - *SquareStarted >= ClearHoldSeconds)
     {
         CancelSquare(bDown);
-        if (Locked.IsEmpty())
+        if (Tool.Guides.IsEmpty())
         {
             return EArchitectSurveyEdit::None;
         }
-        if (Locked.ContainsByPredicate([&](const FArchitectSurveySetGuide& Guide) { return Guide.Id == SelectedGuideId; }))
+        if (Tool.Guides.ContainsByPredicate([&](const FArchitectSurveySetGuide& Guide) { return Guide.Id == SelectedGuideId; }))
         {
             ClearSelection();
         }
-        Locked.Reset();
+        Tool.Guides.Reset();
         return EArchitectSurveyEdit::Cleared;
     }
     if (bDown)
@@ -497,13 +497,13 @@ EArchitectSurveyEdit FArchitectSurveySession::UpdateSquare(bool bDown, double No
     {
         return EArchitectSurveyEdit::None;
     }
-    Locked.Add({*Target, Now, FGuid::NewGuid()});
+    Tool.Guides.Add({*Target, Now, FGuid::NewGuid()});
     return EArchitectSurveyEdit::Added;
 }
 
 TOptional<double> FArchitectSurveySession::GetClearHoldProgress(double Now) const
 {
-    if (!Locked.IsEmpty() && SquareStarted)
+    if (!Tool.Guides.IsEmpty() && SquareStarted)
     {
         return FMath::Clamp((Now - *SquareStarted) / ClearHoldSeconds, 0., 1.);
     }
@@ -517,7 +517,7 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
     constexpr double MinimumLevelAlignment = .99985;
     TOptional<FArchitectSurveyCircleSnap> Best;
     double BestDistanceSquared = TNumericLimits<double>::Max();
-    for (const auto& Projection : Projections)
+    ForEachProjection([&](const FArchitectSurveyProjection& Projection)
     {
         for (const auto& Set : Projection.Guides)
         {
@@ -548,7 +548,7 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
             }
             const FVector Point = Centre + OnPlane * (Radius / Distance);
             const double DistanceSquared = FVector::DistSquared(Point, BodySurfacePoint);
-            if (DistanceSquared < BestDistanceSquared)
+            if (DistanceSquared < BestDistanceSquared && (Projection.OptimalRangeCm == 0. || Projection.Reaches(Point)))
             {
                 Best = FArchitectSurveyCircleSnap{Point, {Set.Id,
                     Centre - Normal * FArchitectCircleGrid::CourseCm,
@@ -557,7 +557,7 @@ TOptional<FArchitectSurveyCircleSnap> FArchitectSurveySession::SnapToMountedCirc
                 BestDistanceSquared = DistanceSquared;
             }
         }
-    }
+    });
     return Best;
 }
 
@@ -566,7 +566,7 @@ TOptional<FArchitectSurveyCellSnap> FArchitectSurveySession::SnapToMountedPlane(
 {
     TOptional<FArchitectSurveyCellSnap> Best;
     double BestDistanceSquared = TNumericLimits<double>::Max();
-    for (const auto& Projection : Projections)
+    ForEachProjection([&](const FArchitectSurveyProjection& Projection)
     {
         for (const auto& Set : Projection.Guides)
         {
@@ -594,13 +594,14 @@ TOptional<FArchitectSurveyCellSnap> FArchitectSurveySession::SnapToMountedPlane(
             {
                 continue;
             }
-            if (Delta.SquaredLength() < BestDistanceSquared)
+            if (Delta.SquaredLength() < BestDistanceSquared
+                && (Projection.OptimalRangeCm == 0. || Projection.Reaches(Grid.Point(OnTrace))))
             {
                 BestDistanceSquared = Delta.SquaredLength();
                 Best = FArchitectSurveyCellSnap{Grid.Point(OnTrace), Grid};
             }
         }
-    }
+    });
     return Best;
 }
 
@@ -609,7 +610,7 @@ TOptional<FArchitectSurveyCellSnap> FArchitectSurveySession::SnapToMountedSphere
 {
     TOptional<FArchitectSurveyCellSnap> Best;
     double BestDistance = CourseCm * .5;
-    for (const auto& Projection : Projections)
+    ForEachProjection([&](const FArchitectSurveyProjection& Projection)
     {
         for (const auto& Set : Projection.Guides)
         {
@@ -625,20 +626,22 @@ TOptional<FArchitectSurveyCellSnap> FArchitectSurveySession::SnapToMountedSphere
             const double Gap = FMath::Abs(Distance - Radius);
             if (Distance > UE_DOUBLE_SMALL_NUMBER && Gap < BestDistance)
             {
+                const FVector Point = Guide.Anchor + Offset * (Radius / Distance);
+                if (Projection.OptimalRangeCm != 0. && !Projection.Reaches(Point)) continue;
                 const FVector FirstRay = (Guide.TracePoint(1.) - Guide.Anchor).GetSafeNormal();
                 const FQuat Orientation = FRotationMatrix::MakeFromXZ(FirstRay, Guide.OrientedNormal()).ToQuat();
-                Best = FArchitectSurveyCellSnap{Guide.Anchor + Offset * (Radius / Distance),
+                Best = FArchitectSurveyCellSnap{Point,
                     {Set.Id, FTransform(Orientation, Guide.Anchor), Guide.TiltDegrees, true, Projection.MountPiece}};
                 BestDistance = Gap;
             }
         }
-    }
+    });
     return Best;
 }
 
 bool FArchitectSurveySession::CanSetPreview() const
 {
-    return !SelectedGuideId.IsValid() && Preview && !HasMatchingGuide(Locked, *Preview)
+    return !SelectedGuideId.IsValid() && Preview && !HasMatchingGuide(Tool.Guides, *Preview)
         && !Projections.ContainsByPredicate([&](const FArchitectSurveyProjection& Projection)
         {
             return HasMatchingGuide(Projection.Guides, *Preview);
@@ -652,10 +655,10 @@ bool FArchitectSurveySession::RemoveGuide(const FGuid& Id)
         ClearSelection();
     }
     const auto HasId = [&](const FArchitectSurveySetGuide& Guide) { return Guide.Id == Id; };
-    const int32 LockedIndex = Locked.IndexOfByPredicate(HasId);
+    const int32 LockedIndex = Tool.Guides.IndexOfByPredicate(HasId);
     if (LockedIndex != INDEX_NONE)
     {
-        Locked.RemoveAt(LockedIndex);
+        Tool.Guides.RemoveAt(LockedIndex);
         return true;
     }
     for (int32 Index = 0; Index < Projections.Num(); ++Index)
@@ -677,12 +680,12 @@ bool FArchitectSurveySession::RemoveGuide(const FGuid& Id)
 
 TOptional<FArchitectSurveyShot> FArchitectSurveySession::BeginShot() const
 {
-    if (!IsAiming() || Locked.IsEmpty())
+    if (!IsAiming() || Tool.Guides.IsEmpty())
     {
         return {};
     }
     FArchitectSurveyShot Shot{FGuid::NewGuid(), {}};
-    for (const auto& Set : Locked)
+    for (const auto& Set : Tool.Guides)
     {
         Shot.GuideIds.Add(Set.Id);
     }
@@ -698,7 +701,7 @@ int32 FArchitectSurveySession::Deploy(const FArchitectSurveyShot& Shot, const FH
     }
     FArchitectSurveyProjection Projection{Shot.Id, PlanetFrame.InverseTransformPosition(Mount.ImpactPoint),
         PlanetFrame.InverseTransformVectorNoScale(Mount.ImpactNormal).GetSafeNormal(), {}, MountPiece, Shot.OptimalRangeCm};
-    const int32 Count = Locked.RemoveAll([&](const FArchitectSurveySetGuide& Guide)
+    const int32 Count = Tool.Guides.RemoveAll([&](const FArchitectSurveySetGuide& Guide)
     {
         if (!Shot.GuideIds.Contains(Guide.Id))
         {
@@ -712,6 +715,20 @@ int32 FArchitectSurveySession::Deploy(const FArchitectSurveyShot& Shot, const FH
         Projections.Add(MoveTemp(Projection));
     }
     return Count;
+}
+
+void FArchitectSurveySession::UpdateTool(FGuid Item, FVector BodyPosition, double OptimalRangeCm)
+{
+    if (Tool.Id != Item)
+    {
+        if (Tool.Guides.ContainsByPredicate([&](const auto& Set) { return Set.Id == SelectedGuideId; }))
+            ClearSelection();
+        CancelSquare(bSquareDown);
+        Tool.Guides.Reset();
+        Tool.Id = Item;
+    }
+    Tool.MountPoint = BodyPosition;
+    Tool.OptimalRangeCm = OptimalRangeCm;
 }
 
 void FArchitectSurveySession::SetMountedProjections(TArray<FArchitectSurveyProjection> InProjections)
@@ -739,5 +756,5 @@ void FArchitectSurveySession::RemoveLoadedGuides(const TSet<FGuid>& GuideIds)
     {
         ClearSelection();
     }
-    Locked.RemoveAll([&](const FArchitectSurveySetGuide& Guide) { return GuideIds.Contains(Guide.Id); });
+    Tool.Guides.RemoveAll([&](const FArchitectSurveySetGuide& Guide) { return GuideIds.Contains(Guide.Id); });
 }

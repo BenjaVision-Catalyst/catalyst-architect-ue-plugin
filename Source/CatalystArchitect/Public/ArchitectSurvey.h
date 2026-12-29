@@ -89,9 +89,14 @@ struct CATALYSTARCHITECT_API FArchitectSurveyProjection
     TArray<FArchitectSurveySetGuide> Guides;
     UPROPERTY()
     FGuid MountPiece;
-    // Resolved on the equipped item at fire time, in planet body units.
+    // In planet body units. A fired marker snapshots the item range on launch.
     UPROPERTY()
     double OptimalRangeCm = 0.;
+
+    bool Reaches(const FVector& Point) const
+    {
+        return OptimalRangeCm > 0. && FVector::DistSquared(Point, MountPoint) <= FMath::Square(OptimalRangeCm);
+    }
 };
 
 struct CATALYSTARCHITECT_API FArchitectSurveyShot
@@ -143,6 +148,18 @@ public:
     TOptional<FArchitectSurveyShot> BeginShot() const;
     int32 Deploy(const FArchitectSurveyShot& Shot, const FHitResult& Mount, const FTransform& PlanetFrame,
         FGuid MountPiece = {});
+    // The item projects in place until a marker takes ownership of the guides.
+    void UpdateTool(FGuid Item, FVector BodyPosition, double OptimalRangeCm);
+    const FArchitectSurveyProjection* ToolProjection() const
+    {
+        return Tool.Id.IsValid() && Tool.OptimalRangeCm > 0. && !Tool.Guides.IsEmpty() ? &Tool : nullptr;
+    }
+    template<typename Visitor>
+    void ForEachProjection(Visitor Visit) const
+    {
+        if (const auto* Active = ToolProjection()) Visit(*Active);
+        for (const auto& Deployed : Projections) Visit(Deployed);
+    }
     void SetMountedProjections(TArray<FArchitectSurveyProjection> InProjections);
     void RemoveLoadedGuides(const TSet<FGuid>& GuideIds);
     TOptional<double> GetClearHoldProgress(double Now) const;
@@ -160,9 +177,9 @@ public:
     EArchitectSurveyMeasure GetCircleMeasure() const { return CircleMeasure; }
     const FGuid& GetSelectedGuideId() const { return SelectedGuideId; }
     const TOptional<FArchitectSurveyGuide>& GetPreview() const { return Preview; }
-    TConstArrayView<FArchitectSurveySetGuide> GetLockedGuides() const { return Locked; }
+    TConstArrayView<FArchitectSurveySetGuide> GetLockedGuides() const { return Tool.Guides; }
     TConstArrayView<FArchitectSurveyProjection> GetProjections() const { return Projections; }
-    bool HasGuides() const { return !Locked.IsEmpty() || !Projections.IsEmpty(); }
+    bool HasGuides() const { return !Tool.Guides.IsEmpty() || !Projections.IsEmpty(); }
     bool CanSetPreview() const;
 
 private:
@@ -184,6 +201,6 @@ private:
     TOptional<FArchitectSurveyGuide> SquareGuide;
     FGuid SquareTargetId;
     bool bSquareDown = false;
-    TArray<FArchitectSurveySetGuide> Locked;
+    FArchitectSurveyProjection Tool;
     TArray<FArchitectSurveyProjection> Projections;
 };

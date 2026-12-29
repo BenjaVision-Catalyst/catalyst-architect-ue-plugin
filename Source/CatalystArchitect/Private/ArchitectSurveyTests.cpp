@@ -28,6 +28,65 @@ int32 MountImmediately(FArchitectSurveySession& Survey, const FHitResult& Hit)
 }
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectToolProjectionTest, "Catalyst.Architect.Survey.ToolProjection",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectToolProjectionTest::RunTest(const FString&)
+{
+    const FArchitectCell Foot{0, 1000, 1024, 1024};
+    const FVector Aim = Foot.Point(Foot.U + 6.5, Foot.V + .5, Foot.Center().Length());
+    const FGuid Item = FGuid::NewGuid();
+    FArchitectSurveySession Survey;
+    Survey.UpdateTool(Item, Foot.Center(), 1000.);
+    Survey.SetAiming(true, Foot);
+    for (const FVector2D Stick : {FVector2D(-1,0), FVector2D(1,0), FVector2D(0,1)})
+    {
+        Survey.SelectShape(Stick);
+        Survey.UpdatePreview(Foot,Aim);
+        Survey.UpdateSquare(true, 1.);
+        if (!TestTrue(TEXT("Square sets the guide"), Survey.UpdateSquare(false,1.1)==EArchitectSurveyEdit::Added))
+            return false;
+    }
+    Survey.SetAiming(false, {});
+    const auto Guides = Survey.GetLockedGuides();
+    const auto Point = Guides[0].Guide.Edge;
+    const auto Circle = Guides[1].Guide.Edge;
+    const auto Sphere = Guides[2].Guide.Edge;
+    const auto Check = [&](bool Expected)
+    {
+        const auto A = Survey.SnapToMountedPlane(Point);
+        const auto B = Survey.SnapToMountedCircle(Circle);
+        const auto C = Survey.SnapToMountedSphere(Sphere);
+        TestTrue(TEXT("Plane uses the placed guide"), Expected ? A && A->Grid.Id == Guides[0].Id : !A);
+        TestTrue(TEXT("Cylinder uses the placed guide"), Expected ? B && B->Grid.Id == Guides[1].Id : !B);
+        TestTrue(TEXT("Sphere uses the placed guide"), Expected ? C && C->Grid.Id == Guides[2].Id : !C);
+    };
+    Check(true);
+    Survey.UpdateTool(Item, Point + FVector(21000,0,0), 1000.);
+    Check(false);
+    Survey.UpdateTool(Item, Point, 1000.);
+    Check(true);
+    Survey.SetAiming(true, Foot);
+    auto Shot = Survey.BeginShot();
+    if (!Shot) return false;
+    Shot->OptimalRangeCm = 1000.;
+    FHitResult Mount;
+    Mount.bBlockingHit = true;
+    Mount.ImpactPoint = Point;
+    Mount.ImpactNormal = Point.GetSafeNormal();
+    TestEqual(TEXT("One impact transfers all three"), Survey.Deploy(*Shot, Mount, FTransform::Identity), 3);
+    TestNull(TEXT("No duplicate projection"), Survey.ToolProjection());
+    Survey.SelectShape({-1,0});
+    Survey.UpdatePreview(Foot, Foot.Point(Foot.U+3.5, Foot.V+.5, Foot.Center().Length()));
+    Survey.UpdateSquare(true,2.);
+    Survey.UpdateSquare(false,2.1);
+    TestNotNull(TEXT("A second layout is active"), Survey.ToolProjection());
+    Survey.UpdateTool(FGuid::NewGuid(), Point, 1000.);
+    TestTrue(TEXT("Replacing the Aux clears only its layout"), Survey.GetLockedGuides().IsEmpty()
+        && Survey.GetProjections().Num()==1 && Survey.SnapToMountedSphere(Sphere).IsSet());
+    return !HasAnyErrors();
+}
+
 bool FArchitectSurveyRotateTest::RunTest(const FString&)
 {
     const FArchitectCell Foot{0, 1000, 1024, 1024};
