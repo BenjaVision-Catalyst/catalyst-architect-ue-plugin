@@ -929,6 +929,77 @@ bool FArchitectProxyTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectGlassSeamTest, "Catalyst.Architect.Blocks.GlassSeams",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectGlassSeamTest::RunTest(const FString&)
+{
+    const FName Glass(TEXT("GlassBlock"));
+    if (!UArchitectBlockWorld::IsTranslucentSurface(Glass))
+    {
+        AddInfo(TEXT("No glass finish registered by the host"));
+        return true;
+    }
+    FArchitectRegions Live;
+    const FIntVector Left(-1,0,0), Right(0,0,0);
+    // Two panes meet on x=0. Opposite faces use different diagonals.
+    const auto Pane = [&](FIntVector Key, double Height)
+    {
+        const bool bLeft = Key == Left;
+        const FVector Centre(bLeft ? -50. : 50.,50.,50.);
+        auto& Region = Live.Regions.FindOrAdd(Key);
+        Region.Shapes.Reset();
+        auto& Shape = Region.Shapes.AddDefaulted_GetRef();
+        Shape.Material = Glass;
+        Shape.Center = Centre;
+        auto* Mesh = NewObject<UProceduralMeshComponent>();
+        Shape.Native = Mesh;
+        FProcMeshSection Face;
+        for (const auto& P : {FVector(0.,0.,0.),FVector(0.,100.,0.),FVector(0.,100.,Height),FVector(0.,0.,Height)})
+        {
+            auto& V = Face.ProcVertexBuffer.AddDefaulted_GetRef();
+            V.Position = P-Centre;
+            V.Normal = FVector(bLeft ? -1. : 1.,0.,0.);
+            Face.SectionLocalBox += V.Position;
+        }
+        Face.ProcIndexBuffer = bLeft ? TArray<uint32>{0,1,2,0,2,3} : TArray<uint32>{0,3,1,1,3,2};
+        Mesh->SetProcMeshSection(0,Face);
+        Shape.Bounds = Region.Bounds = FBox(FVector::ZeroVector,FVector(0.,100.,Height));
+        Live.DirtyGlassNeighbours(Shape.Bounds);
+    };
+    const auto Measure = [&](FIntVector Key, double Expected, FBlake3Hash& Id)
+    {
+        FArchitectRegions Copy;
+        if (!Live.Snapshot({Key},FArchitectRegions::EDetail::Full,Copy)) return false;
+        Id = FArchitectPageStream::Signature(Copy,{Key});
+        FArchitectRegions::FBatch Page;
+        Page.Children.Add(Key);
+        Copy.Build(Page);
+        double Area = 0.;
+        for (const auto& S : Page.Sections)
+            for (int32 I=0; I<S.Indices.Num(); I+=3)
+            {
+                const auto P = [&](int32 K) { return Page.Positions[S.Corners[S.Indices[I+K]]]; };
+                Area += .5*((P(1)-P(0)) ^ (P(2)-P(0))).Size();
+            }
+        return TestTrue(TEXT("Exposed glass area"), FMath::IsNearlyEqual(Area,Expected,1.e-6));
+    };
+    FBlake3Hash Open, Closed, Partial, Restored, Other;
+    Pane(Left,100.);
+    if (!Measure(Left,10000.,Open)) return false;
+    Live.Regions.FindChecked(Left).bDirty = false;
+    Pane(Right,100.);
+    TestTrue(TEXT("Adjacent page invalidated"),Live.Regions.FindChecked(Left).bDirty);
+    if (!Measure(Left,0.,Closed) || !Measure(Right,0.,Other)) return false;
+    Pane(Right,60.);
+    if (!Measure(Left,4000.,Partial) || !Measure(Right,0.,Other)) return false;
+    Live.Regions.Remove(Right);
+    if (!Measure(Left,10000.,Restored)) return false;
+    TestTrue(TEXT("Cache tracks neighbour geometry"),Open!=Closed && Closed!=Partial && Open==Restored);
+    TestEqual(TEXT("Source stays closed"),Live.Regions.FindChecked(Left).Shapes[0].Native.Get()->GetProcMeshSection(0)->ProcIndexBuffer.Num(),6);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectStreamTest, "Catalyst.Architect.Blocks.StreamedPages",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

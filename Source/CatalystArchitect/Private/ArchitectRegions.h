@@ -94,6 +94,14 @@ struct FArchitectRegions
     TMap<FIntVector, FRegion> Regions;
     // An immutable worker snapshot can read the adjacent run lists at seams.
     TMap<FIntVector,TSharedPtr<const TArray<FArchitectSurfaceRun>>> Borders;
+    struct FGlassBorder
+    {
+        TArray<FShape> Shapes;
+        TArray<TPair<FArchitectCell,FName>> Cells;
+    };
+    TOptional<FGlassBorder> GlassBorder;
+    bool CaptureGlassBorder(const TArray<FIntVector>& Children, FGlassBorder& Out) const;
+    void DirtyGlassNeighbours(const FBox& Bounds);
     void ExpandRuns();
     TMap<FIntVector, FBatch> Batches;
     TSharedPtr<struct FArchitectPageStream> Stream;

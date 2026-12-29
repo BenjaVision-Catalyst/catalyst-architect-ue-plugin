@@ -1,5 +1,6 @@
 #include "ArchitectRegions.h"
 #include "ArchitectPageStream.h"
+#include "ArchitectGlassSkin.h"
 
 #include "Async/ParallelFor.h"
 #include "DynamicMesh/DynamicMesh3.h"
@@ -179,6 +180,95 @@ void RefitBounds(FArchitectRegions::FRegion& Region)
 }
 }
 
+namespace
+{
+// A regular cell spans one radial metre. The cube grid resolution is
+// greater than 1.5 times the radius in metres, including at layer changes.
+constexpr double CellReachCm = 200.;
+
+template<class F>
+void VisitGlassRegions(const FBox& Bounds, F Visit)
+{
+    // Fitted cells live at their native centre. Include the adjacent 8 m
+    // buckets and the separate 32 m run owners, including negative keys.
+    const auto Lo = RegionKey(Bounds.Min) - FIntVector(1);
+    const auto Hi = RegionKey(Bounds.Max) + FIntVector(1);
+    TSet<FIntVector> Owners;
+    for (int X=Lo.X; X<=Hi.X; ++X)
+        for (int Y=Lo.Y; Y<=Hi.Y; ++Y)
+            for (int Z=Lo.Z; Z<=Hi.Z; ++Z)
+            {
+                const FIntVector K(X,Y,Z);
+                Visit(K,false);
+                Owners.Add(BatchKey(K)*4);
+            }
+    for (const auto& K : Owners) Visit(K,true);
+}
+}
+
+void FArchitectRegions::DirtyGlassNeighbours(const FBox& Bounds)
+{
+    VisitGlassRegions(Bounds,[&](FIntVector Key, bool bRuns)
+    {
+        if (auto* R = Regions.Find(Key); R && (!bRuns || R->Runs) &&
+            R->Bounds.ExpandBy(CellReachCm).Intersect(Bounds)) R->bDirty = true;
+    });
+}
+
+bool FArchitectRegions::CaptureGlassBorder(const TArray<FIntVector>& Children, FGlassBorder& Out) const
+{
+    FBox Local(ForceInit);
+    for (const auto& Key : Children)
+    {
+        const auto& R = Regions.FindChecked(Key);
+        for (const auto& Shape : R.Shapes)
+            if (UArchitectBlockWorld::IsTranslucentSurface(Shape.Material)) Local += Shape.Bounds;
+        if (R.Members.ContainsByPredicate([&](const FCell& Cell)
+                { return UArchitectBlockWorld::IsTranslucentSurface(Cells.FindChecked(Cell).Material); }) ||
+            (R.Runs && R.Runs->ContainsByPredicate([](const auto& Run)
+                { return UArchitectBlockWorld::IsTranslucentSurface(Run.Material); })))
+            Local += R.Bounds.ExpandBy(CellReachCm);
+    }
+    if (!Local.IsValid) return true;
+    const FBox Search = Local.ExpandBy(.001);
+    const FBox CellSearch = Search.ExpandBy(CellReachCm);
+    const auto AddCell = [&](const FCell& Cell, FName Material)
+    {
+        if (UArchitectBlockWorld::IsTranslucentSurface(Material) && CellSearch.IsInsideOrOn(Cell.Center()))
+            Out.Cells.Emplace(Cell,Material);
+    };
+    bool bReady = true;
+    VisitGlassRegions(Search,[&](FIntVector Key, bool bRuns)
+    {
+        const auto* R = Regions.Find(Key);
+        if (!R || Children.Contains(Key) || !CellSearch.Intersect(R->Bounds)) return;
+        if (bRuns)
+        {
+            if (R->Runs)
+                for (const auto& Run : *R->Runs)
+                    if (UArchitectBlockWorld::IsTranslucentSurface(Run.Material))
+                    {
+                        auto Cell = Run.First;
+                        for (int32 I=0; I<Run.Count; ++I, ++Cell.U) AddCell(Cell,Run.Material);
+                    }
+            return;
+        }
+        for (const auto& Cell : R->Members) AddCell(Cell,Cells.FindChecked(Cell).Material);
+        for (const auto& Shape : R->Shapes)
+        {
+            if (!UArchitectBlockWorld::IsTranslucentSurface(Shape.Material) || !Search.Intersect(Shape.Bounds)) continue;
+            auto* Native = Shape.Native.Get();
+            const auto* Mesh = Shape.Snapshot ? Shape.Snapshot.Get() : Native ? Native->GetProcMeshSection(0) : nullptr;
+            if (!Mesh) { bReady = false; continue; }
+            auto& S = Out.Shapes.AddDefaulted_GetRef();
+            S.Center = Shape.Center;
+            S.Material = Shape.Material;
+            S.Snapshot = MakeShared<FProcMeshSection>(*Mesh);
+        }
+    });
+    return bReady;
+}
+
 void FArchitectRegions::AddShape(const FArchitectBlockTarget& Target, FName Material, AActor& Actor, const FBox& Bounds)
 {
     const FVector Center = Target.Center();
@@ -186,6 +276,7 @@ void FArchitectRegions::AddShape(const FArchitectBlockTarget& Target, FName Mate
     FShape Shape{CastChecked<UProceduralMeshComponent>(Actor.GetRootComponent()), Material, Bounds, Center, {}, {}, {}, {}};
     if (Target.CellGrid && Target.CellGrid->bSphere) Shape.SphereOrigin = Target.CellGrid->Point(FVector::ZeroVector);
     Region.Shapes.Add(MoveTemp(Shape));
+    if (UArchitectBlockWorld::IsTranslucentSurface(Material)) DirtyGlassNeighbours(Bounds);
     Region.Bounds += Bounds;
     Region.bDirty = Region.bResidencyDirty = bChanged = true;
 }
@@ -194,6 +285,9 @@ void FArchitectRegions::RemoveShape(const FArchitectBlockTarget& Target, AActor&
 {
     const auto Key = RegionKey(Target.Center());
     auto& Region = Regions.FindChecked(Key);
+    for (const auto& S : Region.Shapes)
+        if (S.Native.Get()==Actor.GetRootComponent() && UArchitectBlockWorld::IsTranslucentSurface(S.Material))
+            DirtyGlassNeighbours(S.Bounds);
     Region.Shapes.RemoveAll([&](const FShape& Shape) { return Shape.Native.Get() == Actor.GetRootComponent(); });
     if (Region.Shapes.IsEmpty() && Region.Members.IsEmpty() && !Region.Runs) Regions.Remove(Key);
     else RefitBounds(Region);
@@ -217,6 +311,8 @@ bool FArchitectRegions::Add(const FCell& Cell, FName Definition, FGuid Id)
     Region.Members.Add(Cell);
     Region.Centers.Add(Point);
     Region.Bounds += Point;
+    if (UArchitectBlockWorld::IsTranslucentSurface(Definition))
+        DirtyGlassNeighbours(FBox(Point,Point).ExpandBy(CellReachCm));
     Region.bResidencyDirty = Region.bDirty = true;
     DirtyNeighbours(Cell);
     return true;
@@ -227,6 +323,8 @@ void FArchitectRegions::Remove(const FCell& Cell)
     FRecord Record;
     if (!Cells.RemoveAndCopyValue(Cell, Record)) return;
     Addresses.Remove(Record.Id);
+    if (UArchitectBlockWorld::IsTranslucentSurface(Record.Material))
+        DirtyGlassNeighbours(FBox(Cell.Center(),Cell.Center()).ExpandBy(CellReachCm));
     auto& Region = Regions.FindChecked(Record.Key);
     const int32 Member = Region.Members.Find(Cell);
     Region.Members.RemoveAtSwap(Member);
@@ -480,7 +578,7 @@ bool FArchitectRegions::Snapshot(const TArray<FIntVector>& Children, EDetail Det
             S.Snapshot = MakeShared<FProcMeshSection>(*Section);
         }
     }
-    return true;
+    return CaptureGlassBorder(Children,Out.GlassBorder.Emplace());
 }
 
 void FArchitectRegions::ExpandRuns()
@@ -600,14 +698,24 @@ void FArchitectRegions::Build(FBatch& Region)
         Vertices.Add(Point, NewIndex);
         return NewIndex;
     };
-    const auto BuildCell = [&](const FCell& C)
+    FGlassBorder Immediate;
+    if (!GlassBorder) CaptureGlassBorder(Region.Children,Immediate);
+    const auto& Border = GlassBorder ? *GlassBorder : Immediate;
+    FArchitectGlassSkin Skin;
+    const bool bFittedGlass = !Border.Shapes.IsEmpty() || Region.Children.ContainsByPredicate([&](const auto& K)
     {
-        const auto& Record = Cells.FindChecked(C);
+        return Regions.FindChecked(K).Shapes.ContainsByPredicate([](const FShape& S)
+            { return UArchitectBlockWorld::IsTranslucentSurface(S.Material); });
+    });
+    const auto BuildCell = [&](const FCell& C, const FRecord& Record, bool bBorder)
+    {
+        const bool bClip = bFittedGlass && UArchitectBlockWorld::IsTranslucentSurface(Record.Material);
         const int32 Split = SplitCount(C);
         // Keep the stone reveal behind a transparent neighbour. Two glass
         // blocks still share a single interior and need no internal faces.
         const auto Occluded = [&](const FCell& Next)
         {
+            if (bBorder) return false;
             const auto* Other = Cells.Find(Next);
             return Other && (Other->Material == Record.Material ||
                 !UArchitectBlockWorld::IsTranslucentSurface(Other->Material) ||
@@ -619,6 +727,16 @@ void FArchitectRegions::Build(FBatch& Region)
         {
             // Four corners in perimeter order. Keep a separate UV seam for each
             // face, but project each shared native position only once per chart.
+            if (bClip)
+            {
+                FVector N = ((D-A) ^ (B-A)).GetSafeNormal();
+                if ((N | (A-Centre)) < 0.) { Swap(B,E); N = -N; }
+                const FArchitectGlassSkin::FVertex V[] = {
+                    {A,N,{0.,0.}},{B,N,{1.,0.}},{D,N,{1.,1.}},{E,N,{0.,1.}}};
+                Skin.Add(Record.Material,{{V[0],V[1],V[2]}},bBorder);
+                Skin.Add(Record.Material,{{V[0],V[2],V[3]}},bBorder);
+                return;
+            }
             auto& S = SectionFor(Record.Material);
             const int32 Base = S.Corners.Num();
             for (const FVector& Point : {A,B,D,E}) S.Corners.Add(Corner(Point));
@@ -640,19 +758,19 @@ void FArchitectRegions::Build(FBatch& Region)
                         if (Occluded(Above)) continue;
                         const double U = Above.U, V = Above.V, R = Lower+100.;
                         Quad(Above.Point(U,V,R), Above.Point(U+1,V,R), Above.Point(U+1,V+1,R), Above.Point(U,V+1,R));
-                        ++Region.Exposed;
+                        if (!bBorder) ++Region.Exposed;
                     }
                 continue;
             }
             if (Occluded(Neighbour(C, Side))) continue;
-            ++Region.Exposed;
+            if (!bBorder) ++Region.Exposed;
             const uint8 Flag = 1 << Side;
-            if (Consumed.FindRef(C) & Flag) continue;
+            if (!bBorder && (Consumed.FindRef(C) & Flag)) continue;
 
             // Horizon parents can merge across child boundaries. Extend a
             // rectangle only if every face is exposed and has the same stock.
             int32 Run = 1, Rows = 1;
-            if (Regions.FindChecked(Record.Key).Detail == EDetail::Distant && Split == 1)
+            if (!bClip && Regions.FindChecked(Record.Key).Detail == EDetail::Distant && Split == 1)
             {
                 const auto At = [&](int32 X, int32 Y)
                 {
@@ -684,7 +802,7 @@ void FArchitectRegions::Build(FBatch& Region)
                 for (int32 Y = 0; Y < Rows; ++Y)
                     for (int32 X = 0; X < Run; ++X) Consumed.FindOrAdd(At(X,Y)) |= Flag;
             }
-            Consumed.FindOrAdd(C) |= Flag;
+            if (!bBorder) Consumed.FindOrAdd(C) |= Flag;
             const double U = C.U, V = C.V;
             if (Side < 2)
             {
@@ -708,7 +826,22 @@ void FArchitectRegions::Build(FBatch& Region)
         }
     };
     for (const auto& Key : Region.Children)
-        for (const auto& Cell : Regions.FindChecked(Key).Members) BuildCell(Cell);
+        for (const auto& Cell : Regions.FindChecked(Key).Members) BuildCell(Cell,Cells.FindChecked(Cell),false);
+    const auto AddGlass = [&](const FShape& Shape, const FProcMeshSection& Mesh, bool bBorder)
+    {
+        const auto Vertex = [&](int32 I)
+        {
+            const auto& V = Mesh.ProcVertexBuffer[Mesh.ProcIndexBuffer[I]];
+            return FArchitectGlassSkin::FVertex{Shape.Center+V.Position,V.Normal,V.UV0};
+        };
+        for (int32 I=0; I<Mesh.ProcIndexBuffer.Num(); I+=3)
+            Skin.Add(Shape.Material,{{Vertex(I),Vertex(I+1),Vertex(I+2)}},bBorder);
+    };
+    if (bFittedGlass)
+    {
+        for (const auto& Pair : Border.Cells) BuildCell(Pair.Key,FRecord{FGuid(),Pair.Value,FIntVector::ZeroValue},true);
+        for (const auto& Shape : Border.Shapes) AddGlass(Shape,*Shape.Snapshot,true);
+    }
     for (auto& Section : Region.Sections) Section.QuadVertices = Section.Corners.Num();
     for (const auto& Key : Region.Children)
     {
@@ -723,6 +856,13 @@ void FArchitectRegions::Build(FBatch& Region)
                 Geometry = Native->GetProcMeshSection(0);
             }
             const auto& Mesh = *Geometry;
+            if (UArchitectBlockWorld::IsTranslucentSurface(Shape.Material))
+            {
+                // Clip the exact common skin at every detail level. Independent
+                // sphere decimation can change a neighbouring contact patch.
+                AddGlass(Shape,Mesh,false);
+                continue;
+            }
             auto& S = SectionFor(Shape.Material);
             const auto Emit = [&](const FProcMeshVertex& V)
             {
@@ -741,6 +881,17 @@ void FArchitectRegions::Build(FBatch& Region)
                 for (uint32 I : Mesh.ProcIndexBuffer) Emit(Mesh.ProcVertexBuffer[I]);
         }
     }
+    Skin.Emit([&](FName Material, const FArchitectGlassSkin::FTriangle& Triangle)
+    {
+        auto& S = SectionFor(Material);
+        for (const auto& V : Triangle.V)
+        {
+            S.Indices.Add(S.Corners.Num());
+            S.Corners.Add(Corner(V.P));
+            S.UV.Add(V.UV);
+            S.SourceNormals.Add(V.N);
+        }
+    });
 }
 
 void FArchitectRegions::FBatch::IndexRays()

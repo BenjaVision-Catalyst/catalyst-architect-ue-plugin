@@ -203,6 +203,36 @@ FBlake3Hash FArchitectPageStream::Signature(const FArchitectRegions& Input, cons
             }
         }
     }
+    // Old pages emitted the internal faces of fitted glass. Include its
+    // neighbours even for full-detail pages, without evicting opaque pages.
+    if (Input.GlassBorder)
+    {
+        const auto& Border = *Input.GlassBorder;
+        if (!Border.Shapes.IsEmpty() || !Border.Cells.IsEmpty() || Keys.ContainsByPredicate([&](const auto& K)
+            {
+                return Input.Regions.FindChecked(K).Shapes.ContainsByPredicate([](const auto& S)
+                    { return UArchitectBlockWorld::IsTranslucentSurface(S.Material); });
+            }))
+        {
+            constexpr int32 GlassSkinVersion = 1;
+            Add(GlassSkinVersion);
+            Add(Border.Cells.Num());
+            for (const auto& Pair : Border.Cells)
+            {
+                const auto& C = Pair.Key;
+                Add(C.Face); Add(C.RadiusMeters); Add(C.U); Add(C.V);
+                Material(Pair.Value);
+            }
+            Add(Border.Shapes.Num());
+            for (const auto& S : Border.Shapes)
+            {
+                Material(S.Material);
+                Add(S.Center);
+                Add(S.Snapshot->ProcIndexBuffer.Num());
+                for (uint32 I : S.Snapshot->ProcIndexBuffer) Add(S.Snapshot->ProcVertexBuffer[I].Position);
+            }
+        }
+    }
     if (Full) return Hash.Finalize();
     // Only face occupancy outside the parent affects its output. The
     // snapshot inserts neighbours in deterministic traversal order.
@@ -212,6 +242,7 @@ FBlake3Hash FArchitectPageStream::Signature(const FArchitectRegions& Input, cons
         if (Parent(Pair.Value.Key) == Root) continue;
         const auto& C = Pair.Key;
         Add(C.Face); Add(C.RadiusMeters); Add(C.U); Add(C.V);
+        if (UArchitectBlockWorld::IsTranslucentSurface(Pair.Value.Material)) Material(Pair.Value.Material);
     }
     return Hash.Finalize();
 }
