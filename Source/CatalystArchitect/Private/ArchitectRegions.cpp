@@ -1219,7 +1219,9 @@ void FArchitectRegions::Present(const AActor& Planet, bool bChartChanged,
             }
             if (bRebuild)
             {
-                Mesh->CreateMeshSection(I, Points, S.Indices, Normals, S.UV, {}, Tangents, false);
+                const auto Grid = UArchitectBlockWorld::IsTranslucentSurface(S.Material)
+                    ? S.GridCoordinates(R.Positions) : TArray<FVector2D>();
+                Mesh->CreateMeshSection(I, Points, S.Indices, Normals, S.UV, Grid, {}, {}, {}, Tangents, false);
                 Mesh->SetMaterial(I, R.bBodySpace ? Item.Materials[I] : UArchitectBlockWorld::SurfaceMaterial(S.Material));
             }
             else Mesh->UpdateMeshSection(I, Points, Normals, {}, {}, Tangents);

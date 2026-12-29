@@ -929,6 +929,33 @@ bool FArchitectProxyTest::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectGlassGridTest, "Catalyst.Architect.Blocks.GlassGrid",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FArchitectGlassGridTest::RunTest(const FString&)
+{
+    for (int32 Face = 0; Face < 6; ++Face)
+    {
+        const FArchitectCell Cell{Face,1374,1185,1600};
+        const auto P = [&](double U, double V, double H)
+            { return Cell.Point(Cell.U+U, Cell.V+V, (Cell.RadiusMeters+H)*100.); };
+        FArchitectRegions::FSection Section;
+        // Four merged columns, a cap and two independently clipped wall triangles.
+        const TArray<FVector> Positions = {
+            P(0,0,0),P(4,0,0),P(4,0,2),P(0,0,2),
+            P(0,0,1),P(1,0,1),P(1,1,1),P(0,1,1),
+            P(0,0,0),P(0,.25,0),P(0,.25,.5),
+            P(0,.25,.5),P(0,1,1),P(0,.25,1)};
+        for (int32 I=0; I<Positions.Num(); ++I) Section.Corners.Add(I);
+        Section.QuadVertices = 8;
+        const auto UV = Section.GridCoordinates(Positions);
+        TestTrue(TEXT("Merged cells retain one period per column and course"), (UV[2]-UV[0]).Equals({4,2}));
+        TestTrue(TEXT("Cap uses both grid axes"), (UV[6]-UV[4]).Equals({1,1}));
+        TestTrue(TEXT("Cut retains fractional position"), (UV[10]-UV[8]).Equals({.25,.5}));
+        TestTrue(TEXT("Shared vertex keeps pattern phase"), UV[10].Equals(UV[11]));
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectGlassSeamTest, "Catalyst.Architect.Blocks.GlassSeams",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

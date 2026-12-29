@@ -34,6 +34,9 @@ struct FArchitectRegions
         int32 QuadVertices = 0;
         // Only the triangle tail (attached or fitted geometry) needs source normals.
         TArray<FVector> SourceNormals;
+
+        // UV1 in planet cell units, derived on upload even for cached or clipped faces.
+        TArray<FVector2D> GridCoordinates(TConstArrayView<FVector> Positions) const;
     };
     struct FRegion
     {

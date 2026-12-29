@@ -707,6 +707,45 @@ FArchitectCell FArchitectCell::At(const FVector& BodyPoint)
     return {FaceIndex, Radius, Index(FaceAxes[FaceIndex].Y), Index(FaceAxes[FaceIndex].Z)};
 }
 
+TArray<FVector2D> FArchitectRegions::FSection::GridCoordinates(TConstArrayView<FVector> Positions) const
+{
+    TArray<FVector2D> Result;
+    Result.Reserve(Corners.Num());
+    // Invert Point on one cube face per primitive. The two varying coordinates
+    // of a wall are a column and altitude. Caps use both angular coordinates.
+    for (int32 I = 0; I < Corners.Num();)
+    {
+        const int32 Count = I < QuadVertices ? 4 : 3;
+        const FVector& A = Positions[Corners[I]];
+        const FVector& B = Positions[Corners[I+1]];
+        const FVector& C = Positions[Corners[I+2]];
+        const FVector Mid = (A+B+C)/3.;
+        const auto Cell = FArchitectCell::At(Mid);
+        const FIntVector Axes = FaceAxes[Cell.Face];
+        const double Half = .5 * FArchitectCell::Resolution(Cell.RadiusMeters);
+        const FVector N = ((B-A) ^ (C-A)).GetSafeNormal(TNumericLimits<double>::Min());
+        const bool bCap = FMath::Abs(N | Mid.GetSafeNormal()) > UE_INV_SQRT_2;
+        const bool bAlongU = FMath::Abs(ReadAxis(N,Axes.Z)) > FMath::Abs(ReadAxis(N,Axes.Y));
+        for (int32 K = 0; K < Count; ++K)
+        {
+            const FVector& P = Positions[Corners[I++]];
+            const double D = ReadAxis(P, Axes.X);
+            if (D <= UE_SMALL_NUMBER)
+            {
+                Result.Add(FVector2D::ZeroVector);
+                continue;
+            }
+            // Drop integer offsets before upload to retain sub-cell precision
+            // on large planets. Integral repeats have identical phase either way.
+            const double U = (1.+ReadAxis(P,Axes.Y)/D)*Half - Cell.U;
+            const double V = (1.+ReadAxis(P,Axes.Z)/D)*Half - Cell.V;
+            if (bCap) Result.Emplace(U,V);
+            else Result.Emplace(bAlongU ? U : V, P.Length()/CourseCm - Cell.RadiusMeters);
+        }
+    }
+    return Result;
+}
+
 FVector FArchitectCell::Point(double UEdge, double VEdge, double RadiusCm) const
 {
     const double Count = Resolution(RadiusMeters);
