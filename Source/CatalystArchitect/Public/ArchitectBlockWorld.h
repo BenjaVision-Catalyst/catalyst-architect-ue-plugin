@@ -150,10 +150,10 @@ public:
     bool TrackCell(AActor& Planet, const FArchitectCell& Cell, FName Definition, const FGuid& Id);
     /** Called once per accepted record, in Fabric append order, including on checkout. */
     bool TrackPlacement(AActor& Planet, const FTransform& Frame, const FArchitectBlockTarget& Target,
-        FName Definition, FGuid Id, TConstArrayView<FArchitectCut> LocalCuts = {});
+        FName Definition, FGuid Id, TConstArrayView<FArchitectCutVolume> LocalCuts = {});
     // Preflight the exact solid before the authoritative edit. Install only after confirmation.
     TSharedPtr<FArchitectBrickMesh> PrepareTrim(const AActor& Planet, const FArchitectBlockTarget& Target,
-        FGuid Id, const FArchitectCut& LocalCut) const;
+        FGuid Id, const FArchitectCutVolume& LocalCut) const;
     bool InstallTrim(AActor& Planet, const FTransform& Frame, const FArchitectBlockTarget& Target,
         FName Definition, FGuid Id, const TSharedPtr<FArchitectBrickMesh>& Retained);
     FGuid IdentityOf(const AActor& Planet, const AActor* Block) const;

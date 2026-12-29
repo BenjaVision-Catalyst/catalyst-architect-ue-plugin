@@ -13,6 +13,7 @@
 #include "Operations/MeshBoolean.h"
 #include "Operations/MeshPlaneCut.h"
 #include "Generators/SphereGenerator.h"
+#include "Generators/MinimalBoxMeshGenerator.h"
 #include "Generators/SweepGenerator.h"
 #include "MeshBoundaryLoops.h"
 #include "ConstrainedDelaunay2.h"
@@ -513,7 +514,7 @@ void CaptureEdges(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid)
 constexpr int32 SphereSkinGroup = 1;
 
 void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid, const FVector* SphereOrigin,
-    const FArchitectCut* Round = nullptr, TConstArrayView<int8> Sources = {})
+    const FArchitectCutVolume* Volume = nullptr, TConstArrayView<int8> Sources = {})
 {
     const FVector Center = Brick.Center;
     Brick = FArchitectBrickMesh();
@@ -527,7 +528,22 @@ void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid, const FVec
         const FVector Up = -BrickNormal(A, B, C);
         const FVector Basis = FMath::Abs(Up.Z) > .7 ? FVector::ForwardVector : FVector::UpVector;
         const FVector U = FVector::CrossProduct(Basis, Up).GetSafeNormal();
-        if (Round && Sources.IsValidIndex(Id) && Sources[Id]==1)
+        const FArchitectCut* Round = nullptr;
+        if (Volume && Sources.IsValidIndex(Id) && Sources[Id]==1)
+        {
+            double Best = SphereToleranceCm*2. + .001;
+            for (const auto& Side : Volume->Sides)
+            {
+                const double Error = FMath::Max3(FMath::Abs(Side.Distance(A-Center)),
+                    FMath::Abs(Side.Distance(B-Center)),FMath::Abs(Side.Distance(C-Center)));
+                if (Error < Best)
+                {
+                    Best = Error;
+                    Round = Side.Radius ? &Side : nullptr;
+                }
+            }
+        }
+        if (Round)
         {
             // Keep one texture frame across the entire new face. The
             // per-triangle basis used by flat caps stripes curved cuts.
@@ -848,7 +864,7 @@ FVector2D FArchitectCut::MeshRange(const FProcMeshSection& Section) const
     return RoundRange(Low,High,Radius);
 }
 
-static bool RoundBoolean(FDynamicMesh3& Input, const FArchitectCut& Local, TArray<int8>* Sources = nullptr)
+static bool RoundBoolean(FDynamicMesh3& Input, const FArchitectCut& Local, TArray<int8>* Sources = nullptr, bool AllowUnchanged = false)
 {
     const bool bPatch = Sources==nullptr;
     const double R = FMath::Abs(Local.Radius);
@@ -896,7 +912,7 @@ static bool RoundBoolean(FDynamicMesh3& Input, const FArchitectCut& Local, TArra
         Cut.SnapTolerance=Tolerance;
         if (Sources) Cut.TrackPerTriangleSourceMesh.Emplace();
         if (!Cut.Compute() || !Result.TriangleCount() || (!bPatch && !Result.IsClosed())) continue;
-        if (!bPatch && FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Input).X)
+        if (!bPatch && !AllowUnchanged && FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Input).X)
             - FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Result).X) < 1.e-6) return false;
         if (Sources) *Sources = MoveTemp(*Cut.TrackPerTriangleSourceMesh);
         Input=MoveTemp(Result);
@@ -905,16 +921,27 @@ static bool RoundBoolean(FDynamicMesh3& Input, const FArchitectCut& Local, TArra
     return false;
 }
 
-bool FArchitectCut::ClipPatch(const FProcMeshSection& Section, const TSet<int32>& Triangles,
+bool FArchitectCutVolume::ClipPatch(const FProcMeshSection& Section, const TSet<int32>& Triangles,
     TArray<TArray<FVector>>& Loops) const
 {
-    if (!IsValid() || !Radius) return false;
+    if (Sides.IsEmpty()) return false;
     const TArray<int32> Faces = Triangles.Array();
     auto Patch = WeldTriangles(Faces.Num()*3,[&](int32 I)
     {
         return Section.ProcVertexBuffer[Section.ProcIndexBuffer[3*Faces[I/3]+I%3]].Position;
     });
-    if (!RoundBoolean(Patch,*this)) return false;
+    for (const auto& Side : Sides)
+    {
+        if (Side.Radius)
+        {
+            if (!RoundBoolean(Patch,Side)) return false;
+        }
+        else
+        {
+            FMeshPlaneCut Cut(&Patch,Side.Origin,-Side.Axis);
+            if (!Cut.Cut() || !Patch.TriangleCount()) return false;
+        }
+    }
     FMeshBoundaryLoops Boundary(&Patch);
     for (const FEdgeLoop& Loop : Boundary.Loops)
     {
@@ -924,9 +951,55 @@ bool FArchitectCut::ClipPatch(const FProcMeshSection& Section, const TSet<int32>
     return Loops.Num()>0;
 }
 
-static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FArchitectCut& Local)
+// Build the shared removal volume outside the brick first. Clipping the
+// brick once per surface would discard material protected by any other side.
+static bool SubtractIntersection(FDynamicMesh3& Solid, const FArchitectCutVolume& Volume, TArray<int8>& Sources)
 {
-    if (!Local.IsValid()) return false;
+    FMinimalBoxMeshGenerator Box;
+    const auto Bounds = Solid.GetBounds();
+    Box.Box = FOrientedBox3d(Bounds.Center(), Bounds.Extents()+FVector(10.));
+    Box.Generate();
+    FDynamicMesh3 Tool;
+    Tool.Copy(&Box);
+    Tool.DiscardAttributes();
+    Tool.DiscardTriangleGroups();
+    for (const auto& Side : Volume.Sides)
+    {
+        if (!Side.Radius)
+        {
+            FMeshPlaneCut Cut(&Tool,Side.Origin,-Side.Axis);
+            if (!Cut.Cut() || !Tool.TriangleCount()) return false;
+            if (!Tool.IsClosed()) Cut.HoleFill(ConstrainedDelaunayTriangulate<double>,false,0);
+            if (!Tool.IsClosed()) return false;
+        }
+        else
+        {
+            TArray<int8> Unused;
+            auto Inverse = Side;
+            Inverse.Radius *= -1.;
+            if (!RoundBoolean(Tool,Inverse,&Unused,true)) return false;
+        }
+    }
+    const double Original = FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Solid).X);
+    for (double Tolerance : {double(FMathf::ZeroTolerance),1.e-8,1.e-5})
+    {
+        FDynamicMesh3 Result;
+        FMeshBoolean Difference(&Solid,&Tool,&Result,FMeshBoolean::EBooleanOp::Difference);
+        Difference.TrackPerTriangleSourceMesh.Emplace();
+        Difference.SnapTolerance = Tolerance;
+        if (!Difference.Compute() || !Result.TriangleCount() || !Result.IsClosed()) continue;
+        if (Original-FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Result).X)<1.e-6) return false;
+        Sources = MoveTemp(*Difference.TrackPerTriangleSourceMesh);
+        Solid = MoveTemp(Result);
+        return true;
+    }
+    return false;
+}
+
+static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FArchitectCutVolume& Volume)
+{
+    if (Volume.Sides.IsEmpty() || Volume.Sides.ContainsByPredicate([](const auto& Side){ return !Side.IsValid(); })) return false;
+    const auto& Local = Volume.Sides[0];
     auto Solid = WeldTriangles(Brick.Indices.Num(), [&](int32 I) { return Brick.Vertices[Brick.Indices[I]]; });
     if (!Solid.IsClosed() || !Solid.TriangleCount()) return false;
     const bool bSphere = Target.CellGrid && Target.CellGrid->bSphere;
@@ -942,7 +1015,11 @@ static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
         }
     }
     TArray<int8> Sources;
-    if (Local.Radius)
+    if (Volume.Sides.Num()>1)
+    {
+        if (!SubtractIntersection(Solid,Volume,Sources)) return false;
+    }
+    else if (Local.Radius)
     {
         if (!RoundBoolean(Solid,Local,&Sources)) return false;
     }
@@ -953,14 +1030,14 @@ static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
         if (!Solid.IsClosed()) Cut.HoleFill(ConstrainedDelaunayTriangulate<double>, false, 0);
     }
     if (!Solid.IsClosed() || FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Solid).X) < 1.e-6) return false;
-    WriteCut(Brick, Solid, bSphere ? &Origin : nullptr, &Local, Sources);
+    WriteCut(Brick, Solid, bSphere ? &Origin : nullptr, &Volume, Sources);
     CaptureEdges(Brick, Solid);
     Brick.bFitted = true;
     return true;
 }
 
 TSharedPtr<FArchitectBrickMesh> UArchitectBlockWorld::PrepareTrim(const AActor& Planet,
-    const FArchitectBlockTarget& Target, FGuid Id, const FArchitectCut& LocalCut) const
+    const FArchitectBlockTarget& Target, FGuid Id, const FArchitectCutVolume& LocalCut) const
 {
     const auto* State = Planets.Find(FObjectKey(&Planet));
     const auto* Record = State ? State->Accepted.Find(Target) : nullptr;
@@ -1000,7 +1077,7 @@ bool UArchitectBlockWorld::InstallTrim(AActor& Planet, const FTransform& Frame, 
 }
 
 bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Frame,
-    const FArchitectBlockTarget& Target, FName Definition, FGuid Id, TConstArrayView<FArchitectCut> LocalCuts)
+    const FArchitectBlockTarget& Target, FName Definition, FGuid Id, TConstArrayView<FArchitectCutVolume> LocalCuts)
 {
     auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
     if (!Id.IsValid() || State.Accepted.Contains(Target)) return false;
@@ -1022,7 +1099,7 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
     if (!Actor && bNeedsFit)
     {
         if (!Prepare(Planet, Frame, Target)) return false;
-        for (const FArchitectCut& Plane : LocalCuts)
+        for (const FArchitectCutVolume& Plane : LocalCuts)
         {
             if (!TrimBrick(*PreparedMesh, Target, Plane))
             {

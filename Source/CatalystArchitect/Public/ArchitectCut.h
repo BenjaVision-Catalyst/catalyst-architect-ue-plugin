@@ -55,5 +55,40 @@ struct CATALYSTARCHITECT_API FArchitectCut
     }
     FVector2D BoxRange(FVector Center, FQuat Rotation, FVector Half) const;
     FVector2D MeshRange(const FProcMeshSection& Section) const;
-    bool ClipPatch(const FProcMeshSection& Section, const TSet<int32>& Triangles, TArray<TArray<FVector>>& Loops) const;
+};
+
+// One pull removes the intersection of the working sides. Multiple pulls
+// are replayed separately to preserve the material between them.
+struct CATALYSTARCHITECT_API FArchitectCutVolume
+{
+    TArray<FArchitectCut> Sides;
+
+    FArchitectCutVolume() = default;
+    FArchitectCutVolume(const FArchitectCut& Side) : Sides{Side} {}
+    bool Matches(const FArchitectCutVolume& Other) const
+    {
+        if (Sides.Num()!=Other.Sides.Num()) return false;
+        for (int32 I=0; I<Sides.Num(); ++I)
+            if (!Sides[I].Matches(Other.Sides[I])) return false;
+        return true;
+    }
+    double Distance(FVector Point) const
+    {
+        double D=DBL_MAX;
+        for (const auto& Side : Sides) D=FMath::Min(D,Side.Distance(Point));
+        return D;
+    }
+    FVector2D BoxRange(FVector Center, FQuat Rotation, FVector Half) const
+    {
+        FVector2D Range(DBL_MAX,DBL_MAX);
+        for (const auto& Side : Sides)
+        {
+            const auto Bounds=Side.BoxRange(Center,Rotation,Half);
+            Range.X=FMath::Min(Range.X,Bounds.X);
+            Range.Y=FMath::Min(Range.Y,Bounds.Y);
+        }
+        return Range;
+    }
+    bool ClipPatch(const FProcMeshSection& Section, const TSet<int32>& Triangles,
+        TArray<TArray<FVector>>& Loops) const;
 };
