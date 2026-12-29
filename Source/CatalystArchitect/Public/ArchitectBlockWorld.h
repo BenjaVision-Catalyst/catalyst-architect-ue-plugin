@@ -96,6 +96,9 @@ struct CATALYSTARCHITECT_API FArchitectBlockTarget
     TSharedPtr<const FArchitectParentFaces> ParentFaces;
     TSharedPtr<const struct FArchitectVolumeFit> VolumeFit;
 
+    // Same four slot coordinates as the stored placement row, including rings.
+    FArchitectCell SlotAddress() const;
+    FArchitectBlockTarget AtSlot(FArchitectCell Address) const;
     int32 PaneUnits() const;
     bool AlignToParent(const FArchitectBlockTarget& Parent, const FArchitectCut& LocalCut, FGuid Contact);
     TOptional<int32> ParentCourse(const FArchitectBlockTarget& Parent) const;
@@ -132,15 +135,18 @@ struct CATALYSTARCHITECT_API FArchitectBlockTarget
 // The last stroke supplies the void. Earlier strokes restrict its parent.
 // One thin fixture spans all contributing wall addresses. Axis and depth
 // belong to the wall, so approaching from the opposite face cannot flip it.
-struct CATALYSTARCHITECT_API FArchitectPane
+struct CATALYSTARCHITECT_API FArchitectFixtureSection
 {
     enum { MaxCells = 100 };
-    int32 Axis = 0; // 0 along U, 1 along V
+    int32 Axis = 0; // U, V or radial through the wall shell
     int32 Depth = 500; // per mille of travel between flush positions
     TArray<FArchitectCell> Cells;
     FPlane Boundary(bool bHigh) const;
-    int32 AimDepth(FVector Point, int32 Previous = -1) const;
+    int32 AimDepth(FVector Point, int32 Previous = -1, const FArchitectBlockTarget* Wall = nullptr) const;
+    bool ContainsSlot(const FArchitectBlockTarget& Wall, FArchitectCell Slot) const;
 };
+
+struct CATALYSTARCHITECT_API FArchitectPane : FArchitectFixtureSection {};
 
 struct FArchitectVolumeFit
 {

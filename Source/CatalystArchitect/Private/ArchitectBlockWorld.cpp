@@ -139,7 +139,7 @@ void BuildCell(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const FAr
     }
     // A course shares the incoming brick's coordinate origin. Orient each
     // boundary triangle from inside the cell that contributes it.
-    const FVector Interior = Course ? Cell.Center() : Brick.Center;
+    const FVector Interior = Course ? (Grid ? Grid->Point(Cell.Center()) : Cell.Center()) : Brick.Center;
     const auto Triangle = [&](FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis)
     {
         if (Grid)
@@ -1323,12 +1323,28 @@ static bool CylinderVoid(const FArchitectBlockTarget& Target, FVector Center, FD
     return true;
 }
 
+FArchitectCell FArchitectBlockTarget::SlotAddress() const
+{
+    if (!Circle) return Cell;
+    const auto& S = Circle->Slot;
+    return {S.Ring,S.Sector,S.Layer,0};
+}
+
+FArchitectBlockTarget FArchitectBlockTarget::AtSlot(FArchitectCell Address) const
+{
+    FArchitectBlockTarget Result{};
+    Result.CellGrid = CellGrid;
+    if (Circle) Result.Circle = FArchitectCircleTarget{Circle->Grid,{Address.Face,Address.RadiusMeters,Address.U}};
+    else Result.Cell = Address;
+    return Result;
+}
+
 int32 FArchitectBlockTarget::PaneUnits() const
 {
     return VolumeFit && VolumeFit->Pane ? VolumeFit->Pane->Cells.Num() : 0;
 }
 
-FPlane FArchitectPane::Boundary(bool bHigh) const
+FPlane FArchitectFixtureSection::Boundary(bool bHigh) const
 {
     const auto& C = Cells[0];
     const double U = C.U + (!Axis && bHigh), V = C.V + (Axis && bHigh);
@@ -1339,10 +1355,40 @@ FPlane FArchitectPane::Boundary(bool bHigh) const
     return FPlane(FVector::ZeroVector,Normal);
 }
 
-int32 FArchitectPane::AimDepth(FVector Point, int32 Previous) const
+bool FArchitectFixtureSection::ContainsSlot(const FArchitectBlockTarget& Wall, FArchitectCell Slot) const
 {
-    const double A = Boundary(false).PlaneDot(Point);
-    const double B = -Boundary(true).PlaneDot(Point);
+    if (Cells.IsEmpty()) return false;
+    const auto& Base = Cells[0];
+    if (Wall.Circle)
+    {
+        const auto& G = Wall.Circle->Grid;
+        return Axis==2 && Slot.Face==Base.Face && Slot.Face>0 && Slot.V==0 && G.IsValidLayer(Slot.U)
+            && Slot.RadiusMeters>=0 && Slot.RadiusMeters<G.Sectors(Slot.Face,Slot.U);
+    }
+    if (Slot.RadiusMeters<=0 || Slot.Face<0 || Slot.Face>5) return false;
+    if (Axis==2) return Slot.RadiusMeters==Base.RadiusMeters;
+    return Slot.Face==Base.Face && (Axis ? Slot.V==Base.V : Slot.U==Base.U)
+        && Slot.Resolution(Slot.RadiusMeters+1)==Base.Resolution(Base.RadiusMeters)
+        && Slot.Resolution(Slot.RadiusMeters)==Base.Resolution(Base.RadiusMeters);
+}
+
+// Measure distance in the original grid, undoing the spread of a
+// planet-following cylinder before choosing its inner or outer stop.
+static double RingRadius(const FArchitectCircleGrid& Grid, FVector Point)
+{
+    const double Z = (Point-Grid.Origin).Dot(Grid.Axis);
+    const double Scale = Grid.bPlanetFollowing ? 1.+(Z-Grid.CourseCm)/(Grid.Origin.Dot(Grid.Axis)+Grid.CourseCm) : 1.;
+    return (Point-Grid.Point(0.,0.,Z)).Length()/Scale;
+}
+
+int32 FArchitectFixtureSection::AimDepth(FVector Point, int32 Previous, const FArchitectBlockTarget* Wall) const
+{
+    if (Cells.IsEmpty()) return -1;
+    if (Wall && Wall->CellGrid) Point = Wall->CellGrid->SourcePoint(Point);
+    const double A = Axis!=2 ? Boundary(false).PlaneDot(Point)
+        : Wall && Wall->Circle ? RingRadius(Wall->Circle->Grid,Point)-Wall->Circle->Grid.Radius(Cells[0].Face)
+        : Point.Length()-Cells[0].RadiusMeters*100.;
+    const double B = Axis==2 ? 100.-A : -Boundary(true).PlaneDot(Point);
     if (A+B < 1.) return -1;
     const int32 D = FMath::Clamp(FMath::RoundToInt(1000.*A/(A+B)),0,1000);
     for (int32 Snap : {0,500,1000})
@@ -1350,48 +1396,118 @@ int32 FArchitectPane::AimDepth(FVector Point, int32 Previous) const
     return D;
 }
 
-static bool BuildPane(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FArchitectPane& Pane)
+static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target);
+
+// Replay the same immutable parent geometry and stroke history for inserts
+// and fixtures. Only the final cutter volume is inverted.
+static bool RemovedPart(FArchitectBrickMesh& Part, const FArchitectVolumeFit::FSource& Source)
 {
-    if (Pane.Cells.IsEmpty() || Pane.Cells.Num()>FArchitectPane::MaxCells || Pane.Axis<0 || Pane.Axis>1
-        || Pane.Depth<0 || Pane.Depth>1000) return false;
-    TSet<FArchitectCell> Cells;
-    const auto& Base = Pane.Cells[0];
-    for (const auto& C : Pane.Cells)
-    {
-        if (C.Face!=Base.Face || C.Face<0 || C.Face>5 || C.RadiusMeters<=0
-            || (Pane.Axis ? C.V!=Base.V : C.U!=Base.U)
-            || C.Resolution(C.RadiusMeters+1)!=Base.Resolution(Base.RadiusMeters)
-            || C.Resolution(C.RadiusMeters)!=Base.Resolution(Base.RadiusMeters) || Cells.Contains(C)) return false;
-        Cells.Add(C);
-    }
-    FDynamicMesh3 Opening;
-    if (Target.Circle)
-    {
-        if (!CylinderVoid(Target,Brick.Center,Opening)) return false;
-    }
-    else
-    {
-        FArchitectBrickMesh Skin;
-        Skin.Center = Brick.Center;
-        for (const auto& C : Pane.Cells) BuildCell(Skin,C,nullptr,&Cells);
-        Opening = WeldTriangles(Skin.Indices.Num(),[&](int32 I){ return Skin.Vertices[Skin.Indices[I]]; });
-    }
-    if (!Opening.IsClosed() || !Opening.TriangleCount()) return false;
-    // Clip the actual opening skin. At the stops retain the exact wall
-    // face. Between them interpolate the two tapering face planes.
-    const FPlane Lo = Pane.Boundary(false), Hi = Pane.Boundary(true);
-    const double D = Pane.Depth / 1000.;
-    const FVector Normal = FMath::Lerp(Lo.GetNormal(),Hi.GetNormal(),D).GetSafeNormal();
-    constexpr double ThicknessCm = 1.;
+    if ((!Source.bWhole && Source.Strokes.IsEmpty()) || !BuildFittedCell(Part,Source.Parent)) return false;
+    for (int32 I=0; I<Source.Strokes.Num(); ++I)
+        if (!TrimBrick(Part,Source.Parent,Source.Strokes[I],!Source.bWhole && I==Source.Strokes.Num()-1)) return false;
+    return true;
+}
+
+static bool SliceFixture(FDynamicMesh3& Opening, const FArchitectFixtureSection& Section,
+    const FArchitectBlockTarget& Wall, FVector Center, double Thickness)
+{
+    const double D = Section.Depth/1000.;
+    const FPlane Lo = Section.Boundary(false), Hi = Section.Boundary(true);
+    const FTransform Frame = Wall.CellGrid ? Wall.CellGrid->BodyFromGrid : FTransform::Identity;
+    const FVector Normal = Frame.TransformVectorNoScale(FMath::Lerp(Lo.GetNormal(),Hi.GetNormal(),D).GetSafeNormal());
     for (const double Side : {-1.,1.})
     {
-        if (Side<0. ? Pane.Depth==0 : Pane.Depth==1000) continue;
-        const FVector Origin = Normal * (((Side>0. ? 1. : 0.) - D)*ThicknessCm - Normal.Dot(Brick.Center));
+        if (Side<0. ? Section.Depth==0 : Section.Depth==1000) continue;
+        const FVector Origin = Normal * (((Side>0. ? 1. : 0.) - D)*Thickness - Normal.Dot(Center-Frame.GetLocation()));
         FMeshPlaneCut Cut(&Opening,Origin,Normal*Side);
         if (!Cut.Cut() || !Opening.TriangleCount()) return false;
         if (!Opening.IsClosed()) Cut.HoleFill(ConstrainedDelaunayTriangulate<double>,false,0);
         if (!Opening.IsClosed()) return false;
     }
+    return true;
+}
+
+// Keep the wall's native tessellation, course boundaries and local origin.
+// Only change the two radial distances, before applying any guide cuts.
+static bool ShellSection(FDynamicMesh3& Mesh, const FArchitectBlockTarget& Slot,
+    FVector Center, double Depth, double Thickness)
+{
+    FArchitectBrickMesh Cell;
+    Cell.Center = Slot.Center();
+    if (Slot.Circle) BuildWedge(Cell,*Slot.Circle);
+    else BuildCell(Cell,Slot.Cell,Slot.CellGrid ? &*Slot.CellGrid : nullptr);
+    Mesh = WeldTriangles(Cell.Indices.Num(),[&](int32 I)
+    {
+        const FVector P = Cell.Center+Cell.Vertices[Cell.Indices[I]];
+        const FVector Origin = Slot.Circle ? Slot.Circle->Grid.Point(0.,0.,(P-Slot.Circle->Grid.Origin).Dot(Slot.Circle->Grid.Axis))
+            : Slot.CellGrid ? Slot.CellGrid->BodyFromGrid.GetLocation() : FVector::ZeroVector;
+        const double R = Slot.Circle ? RingRadius(Slot.Circle->Grid,P) : (P-Origin).Length();
+        const double Inner = Slot.Circle ? Slot.Circle->Grid.Radius(Slot.Circle->Slot.Ring) : Slot.Cell.RadiusMeters*100.;
+        const double Offset = (100.-Thickness)*Depth + (R>Inner+50. ? Thickness : 0.);
+        return Origin-Center+(P-Origin)*((Inner+Offset)/R);
+    });
+    return Mesh.TriangleCount() && Mesh.IsClosed();
+}
+
+static bool BuildPane(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FArchitectPane& Pane)
+{
+    if (Pane.Cells.IsEmpty() || Pane.Cells.Num()>FArchitectPane::MaxCells || Pane.Axis<0 || Pane.Axis>2
+        || Pane.Depth<0 || Pane.Depth>1000) return false;
+    const auto& Sources = Target.VolumeFit->Sources;
+    const auto& Wall = Sources.IsEmpty() ? Target : Sources[0].Parent;
+    if (!Sources.IsEmpty() && Sources.Num()!=Pane.Cells.Num()) return false;
+    TSet<FArchitectCell> Cells;
+    for (const auto& C : Pane.Cells)
+    {
+        if (!Pane.ContainsSlot(Wall,C) || Cells.Contains(C)) return false;
+        Cells.Add(C);
+    }
+    constexpr double Thickness = 1.;
+    FDynamicMesh3 Opening;
+    if (Pane.Axis!=2 && Sources.IsEmpty())
+    {
+        FArchitectBrickMesh Skin;
+        Skin.Center = Brick.Center;
+        for (const auto& C : Pane.Cells) BuildCell(Skin,C,Wall.CellGrid ? &*Wall.CellGrid : nullptr,&Cells);
+        Opening = WeldTriangles(Skin.Indices.Num(),[&](int32 I){ return Skin.Vertices[Skin.Indices[I]]; });
+        if (!Opening.IsClosed() || !SliceFixture(Opening,Pane,Wall,Brick.Center,Thickness)) return false;
+    }
+    else if (Pane.Axis!=2 && CylinderVoid(Target,Brick.Center,Opening))
+    {
+        if (!SliceFixture(Opening,Pane,Wall,Brick.Center,Thickness)) return false;
+    }
+    else for (int32 I=0; I<Pane.Cells.Num(); ++I)
+    {
+        const auto Slot = Wall.AtSlot(Pane.Cells[I]);
+        FDynamicMesh3 Piece;
+        if (Pane.Axis==2 && !ShellSection(Piece,Slot,Brick.Center,Pane.Depth/1000.,Thickness)) return false;
+        if (!Sources.IsEmpty())
+        {
+            const auto& S = Sources[I];
+            if (!(S.Parent==Slot)) return false;
+            if (Pane.Axis!=2 || !S.Strokes.IsEmpty() || S.Parent.VolumeFit || S.Parent.ParentFaces)
+            {
+                FArchitectBrickMesh Part;
+                if (!RemovedPart(Part,S)) return false;
+                const FVector Delta = Part.Center-Brick.Center;
+                auto Void = WeldTriangles(Part.Indices.Num(),[&](int32 J){ return Part.Vertices[Part.Indices[J]]+Delta; });
+                if (!Void.IsClosed()) return false;
+                if (Pane.Axis==2)
+                {
+                    if (!CombineSolids(Piece,Void,FMeshBoolean::EBooleanOp::Intersect)) return false;
+                }
+                else
+                {
+                    Piece = MoveTemp(Void);
+                    if (!SliceFixture(Piece,Pane,Wall,Brick.Center,Thickness)) return false;
+                }
+            }
+        }
+        if (!Piece.TriangleCount() || !Piece.IsClosed()) return false;
+        if (!Opening.TriangleCount()) Opening = MoveTemp(Piece);
+        else if (!CombineSolids(Opening,Piece,FMeshBoolean::EBooleanOp::Union)) return false;
+    }
+    if (!Opening.IsClosed() || !Opening.TriangleCount()) return false;
     FMeshConnectedComponents Components(&Opening);
     Components.FindConnectedTriangles();
     if (Components.Num()!=1) return false;
@@ -1464,9 +1580,7 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
         }
         else bRadialCourse = false;
         FArchitectBrickMesh Part;
-        if ((!Source.bWhole && Source.Strokes.IsEmpty()) || !BuildFittedCell(Part,Source.Parent)) return false;
-        for (int32 I=0; I<Source.Strokes.Num(); ++I)
-            if (!TrimBrick(Part,Source.Parent,Source.Strokes[I],!Source.bWhole && I==Source.Strokes.Num()-1)) return false;
+        if (!RemovedPart(Part,Source)) return false;
         if (!Part.Bounds.Intersect(Brick.Bounds)) continue;
         // The core spans both hemispheres. Only the upper course extends
         // below the tangent plane. Including the bottom of a lower course
@@ -1574,6 +1688,60 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectFixtureTest, "Catalyst.Architect.Blocks.FixtureSection",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectFixtureTest::RunTest(const FString&)
+{
+    const FTransform Frame(FRotator(17.,34.,-9.),FVector(120300.,-58000.,6100.));
+    for (int32 Kind=0; Kind<4; ++Kind)
+    {
+        FArchitectBlockTarget Wall{};
+        auto Fit = MakeShared<FArchitectVolumeFit>();
+        auto& Pane = Fit->Pane.Emplace();
+        Pane.Axis = Kind==0 ? 1 : 2;
+        if (Kind==2)
+        {
+            Wall.Circle = FArchitectCircleTarget{FArchitectCircleGrid{FGuid::NewGuid(),FVector(0,0,137400.),
+                FVector::UpVector,FVector::ForwardVector,110.,{},true,{}},{1,0,1}};
+            Pane.Cells = {{1,0,1,0},{1,7,1,0}};
+        }
+        else
+        {
+            Wall.CellGrid = FArchitectSurveyCellGrid{FGuid::NewGuid(),Frame,{},Kind==1,{}};
+            Wall.Cell = Kind==1 ? FArchitectCell{0,1,0,0} : FArchitectCell{0,1374,1198,1600};
+            Pane.Cells.Add(Wall.Cell);
+            if (Kind<2) { auto C=Wall.Cell; ++C.U; Pane.Cells.Add(C); }
+        }
+        FArchitectBlockTarget Target = Wall;
+        if (Kind==3)
+        {
+            Target.CellGrid->Id = FGuid::NewGuid();
+            FArchitectCutVolume Cut;
+            Cut.Sides.Add(FArchitectCut(FPlane(FVector::ZeroVector,Frame.GetUnitAxis(EAxis::Y))));
+            Cut.Sides.Add(FArchitectCut(FPlane(FVector::ZeroVector,Frame.GetUnitAxis(EAxis::Z))));
+            Fit->Sources.Add({FGuid::NewGuid(),Wall,{Cut}});
+        }
+        Target.VolumeFit = Fit;
+        for (int32 D : {0,500,1000})
+        {
+            const auto C = Wall.Cell;
+            const double T = D/1000.;
+            const auto Point = Wall.Circle ? Wall.Circle->Grid.Point(Wall.Circle->Grid.Radius(1)+100.*T,.06,150.)
+                : Frame.TransformPosition(C.Point(C.U+.5,C.V+(Kind==0 ? T : .5),100.*(C.RadiusMeters+(Kind==0 ? .5 : T))));
+            Pane.Depth = Pane.AimDepth(Point,-1,&Wall);
+            TestEqual(TEXT("Local aim through wall"),Pane.Depth,D);
+            FArchitectBrickMesh Mesh;
+            const FString Label = FString::Printf(TEXT("Section kind %d at %d"),Kind,D);
+            if (!TestTrue(*Label, BuildFittedCell(Mesh,Target))) continue;
+            TestTrue(TEXT("Watertight"),WeldTriangles(Mesh.Indices.Num(),[&](int32 J)
+                { return Mesh.Vertices[Mesh.Indices[J]]; }).IsClosed());
+            TestEqual(TEXT("Bill wall slots"), Target.PaneUnits(),Kind==3 ? 1 : 2);
+        }
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectPaneTest, "Catalyst.Architect.Blocks.Pane",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
