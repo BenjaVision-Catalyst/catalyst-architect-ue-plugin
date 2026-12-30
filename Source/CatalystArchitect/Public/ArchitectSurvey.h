@@ -153,6 +153,11 @@ public:
         FGuid MountPiece = {});
     // The item projects in place until a marker takes ownership of the guides.
     void UpdateTool(FGuid Item, FVector BodyPosition, double OptimalRangeCm);
+    void RestoreTool(const FArchitectSurveyProjection& Equipped, FVector BodyPosition)
+    {
+        Tool = Equipped;
+        Tool.MountPoint = BodyPosition;
+    }
     const FArchitectSurveyProjection* ToolProjection() const
     {
         return Tool.Id.IsValid() && Tool.OptimalRangeCm > 0. && !Tool.Guides.IsEmpty() ? &Tool : nullptr;
