@@ -1,4 +1,5 @@
 #include "ArchitectRegions.h"
+#include "ArchitectDoor.h"
 #include "ArchitectPageStream.h"
 #include "ArchitectGlassSkin.h"
 
@@ -404,6 +405,28 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
     auto* State = Planets.Find(FObjectKey(&Planet));
     if (!State || !State->Stored) return true;
     auto& Data = *State->Stored;
+    for (auto& Piece : State->Placed)
+    {
+        if (!Piece.Door || !Piece.Native.IsValid()) continue;
+        auto& D = *Piece.Door;
+        auto* Leaf = Piece.Native.Get();
+        const double Range = CollisionCm+.5*(D.Width+D.Height);
+        bool bNear = false;
+        for (const auto& Observer : Observers)
+            if (FVector::DistSquared(Observer,D.Center)<Range*Range) { bNear=true; break; }
+        if (bNear != Leaf->IsCollisionEnabled())
+        {
+            TInlineComponentArray<UProceduralMeshComponent*> Parts(Leaf->GetOwner());
+            for (auto* Part : Parts)
+                if (Part==Leaf || Part->GetFName()==TEXT("ArchitectDoorFrame"))
+                    Part->SetCollisionEnabled(bNear ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+        }
+        if (bNear || D.Angle!=0.)
+        {
+            const auto& Address = State->ActorTargets.FindChecked(FObjectKey(Leaf->GetOwner()));
+            Piece.bMoved |= D.Step(*Leaf,Frame,Address.Center(),GetWorld()->GetDeltaSeconds());
+        }
+    }
     const double Start = TraceRegions.GetValueOnGameThread() ? FPlatformTime::Seconds() : 0.;
     int32 Changes = 0;
     // Do not retarget a component during the pass that removed its identity.

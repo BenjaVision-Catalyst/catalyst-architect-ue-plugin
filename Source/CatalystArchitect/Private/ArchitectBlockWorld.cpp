@@ -2,6 +2,7 @@
 
 #include "ArchitectBuildRegion.h"
 #include "ArchitectRegions.h"
+#include "ArchitectDoor.h"
 
 #include "BoxTypes.h"
 #include "DynamicMesh/DynamicMesh3.h"
@@ -49,6 +50,7 @@ struct FArchitectBrickMesh
     // Curved faces precede the flat walls in a freshly generated sphere cell.
     int32 SkinTriangles = 0;
     int32 GlassCorners = 0;
+    bool bDoor = false;
     FName FrameMaterial;
 
     void Triangle(FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis,
@@ -1338,6 +1340,14 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
             if (!Actor) return false;
         }
     }
+    // Moving fixtures keep their own projected surfaces. Never bake a
+    // second, closed copy of the leaf into the static regional mesh.
+    if (Actor && Target.PaneUnits() && Target.VolumeFit->Pane->Hinge!=INDEX_NONE)
+    {
+        if (!State.Stored) State.Stored = MakeShared<FArchitectRegions>();
+        State.Accepted.Add(Target, FPlanetBlocks::FAccepted{Id, State.NextOrder++});
+        return true;
+    }
     if (bAttached || (Actor && Actor->ActorHasTag(TEXT("CatalystArchitectFittedBrick"))))
     {
         if (!State.Stored) State.Stored = MakeShared<FArchitectRegions>();
@@ -1676,6 +1686,53 @@ static bool FrameWindow(FArchitectBrickMesh& Brick, FDynamicMesh3& Solid,
     return Brick.GlassCorners>0 && Brick.GlassCorners<Brick.Vertices.Num();
 }
 
+static bool BuildDoor(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target)
+{
+    FArchitectDoor D;
+    if (!D.Fit(Target)) return false;
+    Brick.bDoor = Brick.bFitted = true;
+    Brick.FrameMaterial = Target.VolumeFit->Pane->FrameMaterial;
+    const auto Box = [&](FVector Center, double Width, double Depth, double Height)
+    {
+        const FVector Axis[] = {D.Across,D.Normal,D.Up};
+        const double Size[] = {Width*.5,Depth*.5,Height*.5};
+        for (int32 I=0; I<3; ++I)
+        {
+            const int32 J=(I+1)%3, K=(I+2)%3;
+            for (double Sign : {-1.,1.})
+            {
+                const FVector P=Center+Axis[I]*(Size[I]*Sign);
+                const FVector A=Axis[J]*(Size[J]*Sign), B=Axis[K]*Size[K];
+                Brick.Triangle(P-A-B,P-A+B,P+A+B,Axis[J],Axis[K],D.Center);
+                Brick.Triangle(P-A-B,P+A+B,P+A-B,Axis[J],Axis[K],D.Center);
+            }
+        }
+    };
+    Box(D.Pivot()+D.Across*(D.Length()*.5),D.Length(),1.,D.LeafHeight());
+    Brick.GlassCorners = Brick.Vertices.Num();
+    if (D.Border)
+    {
+        for (double Side : {-1.,1.})
+            Box(D.Center+D.Across*(Side*.5*(D.Width-D.Border))-D.Up*(D.Border*.5),
+                D.Border,5.,D.Height-D.Border);
+        Box(D.Center+D.Up*((D.Height-D.Border)*.5),D.Width,5.,D.Border);
+    }
+    // Both swing arcs share the existing placement projection.
+    const FVector Base = D.Pivot()-D.Up*(D.LeafHeight()*.5);
+    for (double Side : {-1.,1.})
+    {
+        FVector Last = Base+D.Across*D.Length();
+        for (int32 I=1; I<=18; ++I)
+        {
+            const FVector Tip = Base+D.Across.RotateAngleAxis(Side*5.*I,D.Up)*D.Length();
+            Brick.Edges.Emplace(Last,Tip);
+            Last = Tip;
+        }
+        Brick.Edges.Emplace(Base,Last);
+    }
+    return true;
+}
+
 static bool BuildPane(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FArchitectPane& Pane)
 {
     if (Pane.Cells.IsEmpty() || Pane.Cells.Num()>FArchitectPane::MaxCells || Pane.Axis<0 || Pane.Axis>2
@@ -1689,6 +1746,7 @@ static bool BuildPane(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
         if (!Pane.ContainsSlot(Wall,C) || Cells.Contains(C)) return false;
         Cells.Add(C);
     }
+    if (Pane.Hinge!=INDEX_NONE) return BuildDoor(Brick,Target);
     const double Thickness = Pane.FrameMaterial.IsNone() ? 1. : 5.;
     FDynamicMesh3 Opening;
     if (Pane.Axis!=2 && Sources.IsEmpty())
@@ -2312,7 +2370,7 @@ static bool SameFit(const TSharedPtr<const FArchitectVolumeFit>& A, const TShare
     if (A==B) return true;
     if (!A || !B || A->Sources.Num()!=B->Sources.Num() || A->Pane.IsSet()!=B->Pane.IsSet()) return false;
     if (A->Pane && (A->Pane->Axis!=B->Pane->Axis || A->Pane->Depth!=B->Pane->Depth
-        || A->Pane->FrameMaterial!=B->Pane->FrameMaterial || A->Pane->Cells!=B->Pane->Cells)) return false;
+        || A->Pane->Hinge!=B->Pane->Hinge || A->Pane->FrameMaterial!=B->Pane->FrameMaterial || A->Pane->Cells!=B->Pane->Cells)) return false;
     for (int32 I=0; I<A->Sources.Num(); ++I)
         if (A->Sources[I].Piece!=B->Sources[I].Piece || A->Sources[I].Reference()!=B->Sources[I].Reference()) return false;
     return true;
@@ -2736,7 +2794,23 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     {
         auto* FrameFinish = SurfaceMaterial(Brick.FrameMaterial);
         if (!FrameFinish) { Block->Destroy(); return nullptr; }
-        Mesh->SetMaterial(1, FrameFinish);
+        if (Brick.bDoor)
+        {
+            // Both components belong to one cutter target. Only the leaf
+            // rotates. Attach the jambs directly to the planet.
+            auto* Jambs = NewObject<UProceduralMeshComponent>(Block,TEXT("ArchitectDoorFrame"));
+            Jambs->SetWorldTransform(Mesh->GetComponentTransform());
+            Jambs->SetCollisionProfileName(BlockCollisionProfile);
+            Jambs->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            Jambs->SetCanEverAffectNavigation(false);
+            Jambs->SetVisibility(false);
+            Jambs->RegisterComponent();
+            Jambs->AttachToComponent(Planet.GetRootComponent(),FAttachmentTransformRules::KeepWorldTransform);
+            Jambs->SetProcMeshSection(0,*Mesh->GetProcMeshSection(1));
+            Jambs->SetMaterial(0,FrameFinish);
+            Mesh->ClearMeshSection(1);
+        }
+        else Mesh->SetMaterial(1, FrameFinish);
     }
     if (!bCollisionOnly && !Brick.bFitted && GetWorld()->GetNetMode() != NM_DedicatedServer)
     {
@@ -2790,7 +2864,20 @@ void UArchitectBlockWorld::AdmitPiece(FPlanetBlocks& State, AActor& Block, const
         auto* Unit = Block.FindComponentByClass<UStaticMeshComponent>();
         Mesh->SetVisibility(!Unit && GetWorld()->GetNetMode() != NM_DedicatedServer);
         if (Unit) Unit->SetVisibility(true);
-        State.Placed.Add({Mesh, nullptr, Unit, Unit ? Unit->GetRelativeTransform() : FTransform::Identity});
+        auto& Presented = State.Placed.Add_GetRef({Mesh, nullptr, Unit, Unit ? Unit->GetRelativeTransform() : FTransform::Identity, {}});
+        if (Target.PaneUnits() && Target.VolumeFit->Pane->Hinge!=INDEX_NONE)
+        {
+            Presented.Door = MakeShared<FArchitectDoor>();
+            verify(Presented.Door->Fit(Target));
+            TInlineComponentArray<UProceduralMeshComponent*> Parts(&Block);
+            for (auto* Part : Parts)
+            {
+                if (Part==Mesh) continue;
+                Part->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+                Part->SetVisibility(GetWorld()->GetNetMode()!=NM_DedicatedServer);
+                State.Placed.Add({Part,nullptr,nullptr,FTransform::Identity,{}});
+            }
+        }
     }
     State.BoundsByActor.Add(FObjectKey(&Block), Bounds);
     VisitBuckets(Bounds, [&](const FIntVector& Key) { State.Nearby.FindOrAdd(Key).Add(&Block); });
@@ -3029,7 +3116,7 @@ void UArchitectBlockWorld::ReleaseActor(AActor& Planet, const FArchitectBlockTar
         }
         else
         {
-            State->Placed.RemoveAll([&](const FPresentedBlock& Piece) { return Piece.Native.Get() == Block.GetRootComponent(); });
+            State->Placed.RemoveAll([&](const FPresentedBlock& Piece) { return !Piece.Native.IsValid() || Piece.Native->GetOwner()==&Block; });
             State->NumPresented = 0;
         }
     }
@@ -3049,9 +3136,11 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
     if (State->Stored) State->Stored->Present(Planet, bChartChanged, ProjectPosition, bParallelProjection, Presentation);
     TArray<FVector> Positions, Normals;
     TArray<FProcMeshTangent> Tangents;
-    for (int32 Index = bChartChanged ? 0 : State->NumPresented; Index < State->Placed.Num(); ++Index)
+    for (int32 Index = 0; Index < State->Placed.Num(); ++Index)
     {
         FPresentedBlock& Block = State->Placed[Index];
+        if (!bChartChanged && Index<State->NumPresented && !Block.bMoved) continue;
+        Block.bMoved = false;
         auto* Native = Block.Native.Get();
         if (!Native)
         {
@@ -3061,6 +3150,7 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
         for (int32 Slot=0; Slot<Native->GetNumSections(); ++Slot)
         {
             const FProcMeshSection& Section = *Native->GetProcMeshSection(Slot);
+            if (Section.ProcVertexBuffer.IsEmpty()) continue;
             const FTransform& NativeTransform = Native->GetComponentTransform();
             FVector Pivot;
             bool bInChart = ProjectPosition(NativeTransform.GetLocation(), Pivot);
@@ -3107,7 +3197,8 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
             if (!Visual)
             {
                 auto* Owner = Native->GetOwner();
-                Visual = NewObject<UProceduralMeshComponent>(Owner, TEXT("ArchitectPresentedMesh"), RF_Transient);
+                const FName Name = Native==Owner->GetRootComponent() ? TEXT("ArchitectPresentedMesh") : TEXT("ArchitectPresentedFrame");
+                Visual = NewObject<UProceduralMeshComponent>(Owner, Name, RF_Transient);
                 Visual->SetupAttachment(Native);
                 Visual->SetAbsolute(true, true, true);
                 Visual->SetCollisionProfileName(TEXT("NoCollision"));

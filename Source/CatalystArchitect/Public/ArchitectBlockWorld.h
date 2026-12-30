@@ -149,6 +149,8 @@ struct CATALYSTARCHITECT_API FArchitectFixtureSection
 struct CATALYSTARCHITECT_API FArchitectPane : FArchitectFixtureSection
 {
     FName FrameMaterial;
+    // Opening-relative column end. INDEX_NONE is a fixed sheet.
+    int32 Hinge = INDEX_NONE;
 };
 
 struct FArchitectVolumeFit
@@ -260,6 +262,8 @@ private:
         TWeakObjectPtr<UProceduralMeshComponent> Visual;
         TWeakObjectPtr<UStaticMeshComponent> Unit;
         FTransform NativeUnit = FTransform::Identity;
+        TSharedPtr<struct FArchitectDoor> Door;
+        bool bMoved = false;
     };
     struct FPlanetBlocks
     {
