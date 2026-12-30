@@ -26,6 +26,8 @@ struct FArchitectDoor
         return FTransform(Origin-Across*Distance);
     }
     bool IsOpen() const { return Slide!=0. || Angle!=0.; }
+    int16 Position() const { return FMath::RoundToInt(32767.*(bPocket ? Slide/Travel() : Angle/90.)); }
+    bool Follow(int16 Position, UProceduralMeshComponent& Leaf, const FTransform& Frame, const FVector& Origin);
     FTransform Pose(double Degrees, const FVector& Origin) const;
     bool Step(UProceduralMeshComponent& Leaf, const FTransform& Frame, const FVector& Origin, double Delta);
 };

@@ -5,7 +5,8 @@
 
 FArchitectAddress FArchitectAddress::FromTarget(const FArchitectBlockTarget& Target)
 {
-    return {Target.Cell, Target.Circle.Get(FArchitectCircleTarget()), Target.CellGrid.Get(FArchitectSurveyCellGrid())};
+    return {Target.Cell, Target.Circle.Get(FArchitectCircleTarget()), Target.CellGrid.Get(FArchitectSurveyCellGrid()),
+        Target.PaneUnits() ? Target.VolumeFit->Pane->Depth : INDEX_NONE};
 }
 
 FArchitectBlockTarget FArchitectAddress::ToTarget() const
@@ -24,7 +25,7 @@ FArchitectBlockTarget FArchitectAddress::ToTarget() const
 
 bool FArchitectAddress::Matches(const FArchitectBlockTarget& Target) const
 {
-    return ToTarget() == Target;
+    return ToTarget() == Target && FixtureDepth == (Target.PaneUnits() ? Target.VolumeFit->Pane->Depth : INDEX_NONE);
 }
 
 void FArchitectPieces::PostReplicatedReceive(const FPostReplicatedReceiveParameters&)

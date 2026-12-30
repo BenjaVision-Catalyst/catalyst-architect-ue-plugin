@@ -409,8 +409,10 @@ FGuid UArchitectBlockWorld::PieceAt(const AActor& Planet, const FCell& Cell) con
     return {};
 }
 
-bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Frame, TConstArrayView<FVector> Observers)
+bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Frame, TConstArrayView<FVector> Observers,
+    TConstArrayView<FArchitectDoorPose> Received, TArray<FArchitectDoorPose>* Published)
 {
+    if (Published) Published->Reset();
     auto* State = Planets.Find(FObjectKey(&Planet));
     if (!State || !State->Stored) return true;
     auto& Data = *State->Stored;
@@ -430,10 +432,23 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
                 if (Part==Leaf || Part->GetFName()==TEXT("ArchitectDoorFrame"))
                     Part->SetCollisionEnabled(bNear ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
         }
-        if (bNear || D.IsOpen())
+        if (GetWorld()->GetNetMode()==NM_Client)
+        {
+            // Reapply the latest snapshot even if the leaf streamed in after replication.
+            if (!D.IsOpen() && Received.IsEmpty()) continue;
+            const auto& Address = State->ActorTargets.FindChecked(FObjectKey(Leaf->GetOwner()));
+            const auto* Saved = State->Accepted.Find(Address);
+            const auto* Pose = Saved ? Received.FindByPredicate(
+                [&](const FArchitectDoorPose& P){ return P.Piece==Saved->Id; }) : nullptr;
+            Piece.bMoved |= D.Follow(Pose ? Pose->Position : 0,*Leaf,Frame,Address.Center());
+        }
+        else if (bNear || D.IsOpen())
         {
             const auto& Address = State->ActorTargets.FindChecked(FObjectKey(Leaf->GetOwner()));
             Piece.bMoved |= D.Step(*Leaf,Frame,Address.Center(),GetWorld()->GetDeltaSeconds());
+            if (Published && D.IsOpen())
+                if (const auto* Saved = State->Accepted.Find(Address))
+                    Published->Add({Saved->Id,D.Position()});
         }
     }
     const double Start = TraceRegions.GetValueOnGameThread() ? FPlatformTime::Seconds() : 0.;

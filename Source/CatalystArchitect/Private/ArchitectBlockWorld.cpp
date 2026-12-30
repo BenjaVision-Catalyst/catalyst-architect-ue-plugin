@@ -8,9 +8,13 @@
 #include "DynamicMesh/DynamicMesh3.h"
 #include "DynamicMeshEditor.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/PlayerController.h"
+#include "Components/CapsuleComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshQueries.h"
 #include "Operations/MeshBoolean.h"
@@ -2876,6 +2880,46 @@ bool UArchitectBlockWorld::PreviewFitsAgainst(const AActor& Block, const FVector
     return true;
 }
 
+// Check the actual fitted surface, including curved and partially cut apertures.
+// Restore bypasses this check because an existing fixture owns its space.
+bool UArchitectBlockWorld::FixtureClear(const FTransform& Frame) const
+{
+    if (!PreparedMesh) return false;
+    const auto& Mesh = *PreparedMesh;
+    // A guest only owns its own controller. Remote characters still obstruct it.
+    for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
+    {
+        if (!It->IsPlayerControlled() && !It->GetPlayerState()) continue;
+        const auto* Capsule = It->GetCapsuleComponent();
+        const double Radius = Capsule->GetScaledCapsuleRadius();
+        const FVector Body = Frame.InverseTransformPosition(Capsule->GetComponentLocation());
+        if (Mesh.Bounds.ComputeSquaredDistanceToPoint(Body) > FMath::Square(Capsule->GetScaledCapsuleHalfHeight())) continue;
+        const FVector Center = Body - Mesh.Center;
+        const FVector Offset = Frame.InverseTransformVectorNoScale(Capsule->GetUpVector())
+            * (Capsule->GetScaledCapsuleHalfHeight() - Radius);
+        const FVector Start = Center - Offset, End = Center + Offset;
+        const double R2 = FMath::Square(Radius);
+        for (int32 I=0; I<Mesh.Indices.Num(); I+=3)
+        {
+            const auto& A = Mesh.Vertices[Mesh.Indices[I]];
+            const auto& B = Mesh.Vertices[Mesh.Indices[I+1]];
+            const auto& C = Mesh.Vertices[Mesh.Indices[I+2]];
+            FVector P,Q;
+            if (FMath::SegmentTriangleIntersection(Start,End,A,B,C,P,Q)
+                || FVector::DistSquared(Start,FMath::ClosestPointOnTriangleToPoint(Start,A,B,C)) < R2
+                || FVector::DistSquared(End,FMath::ClosestPointOnTriangleToPoint(End,A,B,C)) < R2)
+                return false;
+            for (int32 J=0; J<3; ++J)
+            {
+                FMath::SegmentDistToSegmentSafe(Start,End,Mesh.Vertices[Mesh.Indices[I+J]],
+                    Mesh.Vertices[Mesh.Indices[I+(J+1)%3]],P,Q);
+                if (FVector::DistSquared(P,Q) < R2) return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame,
     const FArchitectCell& Cell, FName Definition, const FGuid& Request)
 {
@@ -2886,6 +2930,7 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
     const FArchitectBlockTarget& Target, FName Definition, const FGuid& Request)
 {
     if (!Planet.HasAuthority() || GetWorld()->GetNetMode() == NM_Client) return false;
+    if (Target.PaneUnits() && (!Prepare(Planet,PlanetFrame,Target) || !FixtureClear(PlanetFrame))) return false;
     return StagePiece(Planet, PlanetFrame, Target, Definition, Request);
 }
 
@@ -2953,9 +2998,7 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     Params.Owner = &Planet;
     // Region replication reconstructs each piece locally. Movement corrections still
     // need the exact same address for the pawn's movable floor on both peers.
-    const auto* Checkout = Planets.Find(FObjectKey(&Planet));
-    const bool bNetworked = GetWorld()->GetNetMode() != NM_Standalone
-        && !(Checkout && Checkout->bRegionalCheckout);
+    const bool bNetworked = GetWorld()->GetNetMode() != NM_Standalone;
     if (bNetworked)
     {
         if (!PieceId.IsValid()) return nullptr;
@@ -3000,6 +3043,7 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
             // Both components belong to one cutter target. Only the leaf
             // moves. Attach the jambs directly to the planet.
             auto* Jambs = NewObject<UProceduralMeshComponent>(Block,TEXT("ArchitectDoorFrame"));
+            if (bNetworked) Jambs->SetNetAddressable();
             Jambs->SetWorldTransform(Mesh->GetComponentTransform());
             Jambs->SetCollisionProfileName(BlockCollisionProfile);
             Jambs->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -3328,6 +3372,10 @@ void UArchitectBlockWorld::ReleaseActor(AActor& Planet, const FArchitectBlockTar
             State->NumPresented = 0;
         }
     }
+    // A regional refresh can reconstruct the same piece before GC collects
+    // this old proxy. Release its deterministic movement-base name now.
+    if (GetWorld()->GetNetMode()!=NM_Standalone)
+        Block.Rename(nullptr, nullptr, REN_DontCreateRedirectors | REN_NonTransactional);
     Block.Destroy();
 }
 

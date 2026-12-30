@@ -16,6 +16,8 @@ struct CATALYSTARCHITECT_API FArchitectAddress
     FArchitectCircleTarget Circle;
     UPROPERTY()
     FArchitectSurveyCellGrid SurveyGrid;
+    UPROPERTY()
+    int32 FixtureDepth = INDEX_NONE;
 
     static FArchitectAddress FromTarget(const FArchitectBlockTarget& Target);
     FArchitectBlockTarget ToTarget() const;

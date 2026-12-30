@@ -92,6 +92,17 @@ static bool InPocketApproach(double Distance, double Radius, double Speed)
     return Distance <= 2.*Radius+Speed*PocketOpenSeconds;
 }
 
+bool FArchitectDoor::Follow(int16 Value, UProceduralMeshComponent& Leaf, const FTransform& Frame,
+    const FVector& Origin)
+{
+    if (Value==Position()) return false;
+    const double Fraction = FMath::Clamp(Value/32767., bPocket ? 0. : -1., 1.);
+    if (bPocket) Slide = Fraction*Travel();
+    else Angle = Fraction*90.;
+    Leaf.SetWorldTransform((bPocket ? PocketPose(Slide,Origin) : Pose(Angle,Origin))*Frame);
+    return true;
+}
+
 bool FArchitectDoor::Step(UProceduralMeshComponent& Leaf, const FTransform& Frame,
     const FVector& Origin, double Delta)
 {
@@ -171,7 +182,12 @@ bool FArchitectDoor::Step(UProceduralMeshComponent& Leaf, const FTransform& Fram
     const double Rate = Hold>0. ? FMath::Clamp(380.+Speed*.4,380.,760.) :
         FMath::Clamp(FMath::Abs(Angle)*5.,15.,105.);
     const double Next = FMath::FInterpConstantTo(Angle,Goal,FMath::Min(.1,Delta),Rate);
-    if (Next==Angle) return false;
+    if (Next==Angle)
+    {
+        // An obstructed first step can leave a closed door with a stale swing side.
+        if (!Angle && !Hold) Direction = 0.;
+        return false;
+    }
     // Bound each swept arc by a box in its mid-angle frame, including the
     // tip travel between samples. Keep the last safe pose on obstruction.
     FCollisionQueryParams Query(SCENE_QUERY_STAT(ArchitectDoor),true,Leaf.GetOwner());
@@ -264,6 +280,11 @@ bool FArchitectPocketTest::RunTest(const FString&)
         TestTrue(TEXT("Trailing edge clears the jamb"),(Tip-Door.Pivot()).Dot(Door.Across)<=-.99);
         TestTrue(TEXT("No depth drift"),FMath::Abs((Open.GetLocation()-Origin).Dot(Door.Normal))<.001);
         TestTrue(TEXT("Track returns to origin"),Door.PocketPose(0.,Origin).GetLocation()==Origin);
+        auto* Leaf = NewObject<UProceduralMeshComponent>();
+        TestTrue(TEXT("Late subscriber receives open track"),Door.Follow(32767,*Leaf,FTransform::Identity,Origin));
+        TestTrue(TEXT("Replicated pocket pose"),Leaf->GetComponentTransform().Equals(Open));
+        TestFalse(TEXT("Unchanged track stays still"),Door.Follow(32767,*Leaf,FTransform::Identity,Origin));
+        TestTrue(TEXT("Absence closes track"),Door.Follow(0,*Leaf,FTransform::Identity,Origin) && !Door.IsOpen());
     }
     return true;
 }
@@ -302,6 +323,12 @@ bool FArchitectDoorTest::RunTest(const FString&)
         for (double Sign : {-1.,1.})
         {
             const auto Pose = Low.Pose(90.*Sign,A.Center());
+            auto* Leaf = NewObject<UProceduralMeshComponent>();
+            const FTransform Frame(FRotator(12.,23.,-30.),FVector(100,200,300));
+            const int16 Encoded = int16(Sign*32767.);
+            TestTrue(TEXT("Signed host pose"),Low.Follow(Encoded,*Leaf,Frame,A.Center())
+                && Low.Position()==Encoded && Leaf->GetComponentTransform().Equals(Pose*Frame));
+            TestTrue(TEXT("Closed snapshot"),Low.Follow(0,*Leaf,Frame,A.Center()) && !Low.IsOpen());
             TestTrue(TEXT("Hinge fixed"),Pose.TransformPosition(Low.Pivot()-A.Center()).Equals(Low.Pivot(),.001));
             TestTrue(TEXT("Tip clears opening"),Pose.TransformPosition(High.Pivot()-A.Center()).Equals(
                 Low.Pivot()+Low.Normal*Low.Length()*Sign,.001));

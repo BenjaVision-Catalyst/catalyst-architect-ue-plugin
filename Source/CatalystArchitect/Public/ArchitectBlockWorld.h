@@ -7,6 +7,16 @@
 #include "UObject/ObjectKey.h"
 #include "ArchitectBlockWorld.generated.h"
 
+// Only moving or held-open leaves need state. Absence means closed.
+USTRUCT()
+struct CATALYSTARCHITECT_API FArchitectDoorPose
+{
+    GENERATED_BODY()
+    UPROPERTY() FGuid Piece;
+    UPROPERTY() int16 Position = 0; // signed fraction of a quarter turn or track
+    bool operator==(const FArchitectDoorPose&) const = default;
+};
+
 // Optional game renderer. The source remains authoritative through swaps.
 struct FArchitectPresentation
 {
@@ -219,7 +229,9 @@ public:
         FName Definition, FGuid Id, const TSharedPtr<FArchitectBrickMesh>& Retained);
     FGuid IdentityOf(const AActor& Planet, const AActor* Block) const;
     FGuid PieceAt(const AActor& Planet, const FArchitectCell& Cell) const;
-    bool UpdateResidency(AActor& Planet, const FTransform& PlanetFrame, TConstArrayView<FVector> BodyObservers);
+    bool UpdateResidency(AActor& Planet, const FTransform& PlanetFrame, TConstArrayView<FVector> BodyObservers,
+        TConstArrayView<FArchitectDoorPose> Received = {}, TArray<FArchitectDoorPose>* Published = nullptr);
+    bool FixtureClear(const FTransform& PlanetFrame) const;
     /** After authoritative checkout, opt into per-planet asynchronous render pages. */
     void EnableRegionStreaming(AActor& Planet);
     void SetSurfaceRuns(AActor& Planet, FIntVector Parent, TArray<FArchitectSurfaceRun> Runs);
