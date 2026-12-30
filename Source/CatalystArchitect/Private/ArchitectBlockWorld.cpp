@@ -78,6 +78,22 @@ struct FArchitectBrickMesh
         }
     }
 
+    // Contact and separation use the triangle plane, even when its corners
+    // carry different lighting normals.
+    FVector FaceNormal(int32 I) const
+    {
+        const int32 A = Indices[I], B = Indices[I+1], C = Indices[I+2];
+        if (Normals[A]==Normals[B] && Normals[A]==Normals[C]) return Normals[A];
+        return BrickNormal(Vertices[A],Vertices[B],Vertices[C]);
+    }
+
+    void ShadeCorner(int32 I, const FVector& N)
+    {
+        Normals[I] = N;
+        auto& X = Tangents[I].TangentX;
+        X = FVector::VectorPlaneProject(X,N).GetSafeNormal();
+    }
+
     void Write(UProceduralMeshComponent& Mesh) const
     {
         if (FrameMaterial.IsNone())
@@ -286,9 +302,9 @@ bool Separated(const FArchitectBrickMesh& A, const FArchitectBrickMesh& B)
         }
         return MaxA <= MinB || MaxB <= MinA;
     };
-    for (const auto* Normals : {&B.Normals,&A.Normals})
-        for (int32 I=0; I<Normals->Num(); I+=3)
-            if (Separates((*Normals)[I])) return true;
+    for (const auto* Mesh : {&B,&A})
+        for (int32 I=0; I<Mesh->Indices.Num(); I+=3)
+            if (Separates(Mesh->FaceNormal(I))) return true;
     return false;
 }
 
@@ -404,6 +420,18 @@ void BuildSphere(FArchitectBrickMesh& Brick, const FArchitectCell& Cell, const F
     }
 }
 
+// Continuous across sector and course boundaries. The grid axis can be
+// tilted or offset from the planet centre.
+FVector CylinderNormal(const FArchitectCircleGrid& G, const FVector& P)
+{
+    const double Height = (P-G.Origin).Dot(G.Axis);
+    const FVector Radial = (P-G.Point(0.,0.,Height)).GetSafeNormal();
+    if (!G.bPlanetFollowing) return Radial;
+    // A spreading course follows a ray from the planet centre. Its
+    // normal is perpendicular both to that ray and to the ring tangent.
+    return (Radial-G.Axis*(Radial.Dot(P)/G.Axis.Dot(P))).GetSafeNormal();
+}
+
 void BuildWedge(FArchitectBrickMesh& Brick, const FArchitectCircleTarget& Target)
 {
     const auto& Grid = Target.Grid;
@@ -489,10 +517,19 @@ void BuildWedge(FArchitectBrickMesh& Brick, const FArchitectCircleTarget& Target
             Triangle(A, B, C, Out * Sign, FVector::CrossProduct(Grid.Axis, Out).GetSafeNormal(), Grid.Axis);
         });
     };
-    CurvedFace(Slot.Ring + 1, Outer, 1.);
+    // Smooth just the curved strips, including the unequal-step joins.
+    // The flat caps and radial ends have their own independent corners.
+    const auto Wall = [&](int32 Boundary, double Radius, double Sign)
+    {
+        const int32 First = Brick.Vertices.Num();
+        CurvedFace(Boundary,Radius,Sign);
+        for (int32 I=First; I<Brick.Vertices.Num(); ++I)
+            Brick.ShadeCorner(I,CylinderNormal(Grid,Brick.Center+Brick.Vertices[I])*Sign);
+    };
+    Wall(Slot.Ring + 1, Outer, 1.);
     if (!bCap)
     {
-        CurvedFace(Slot.Ring, Inner, -1.);
+        Wall(Slot.Ring, Inner, -1.);
         for (int32 Side : {0, 1})
         {
             const double Turn = (Slot.Sector + Side) / double(Count);
@@ -546,9 +583,32 @@ void CaptureEdges(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid)
 }
 
 constexpr int32 SphereSkinGroup = 1;
+constexpr int32 OuterRingGroup = 2;
+constexpr int32 InnerRingGroup = 3;
+
+// Welding drops per-corner attributes. Carry the original curved faces
+// through splits so a trim cannot flatten them or smooth a new cut face.
+static void MarkRingFaces(FDynamicMesh3& Solid, const FArchitectBrickMesh& Brick, const FArchitectCircleGrid& G)
+{
+    Solid.EnableTriangleGroups();
+    for (int32 Id : Solid.TriangleIndicesItr())
+    {
+        const int32 A = Brick.Indices[3*Id], B = Brick.Indices[3*Id+1], C = Brick.Indices[3*Id+2];
+        if (Brick.Normals[A]==Brick.Normals[B] && Brick.Normals[A]==Brick.Normals[C]) continue;
+        const auto Alignment = [&](int32 I)
+        {
+            return Brick.Normals[I].Dot(CylinderNormal(G,Brick.Center+Brick.Vertices[I]));
+        };
+        const double First = Alignment(A);
+        const double Sign = FMath::Sign(First);
+        if (FMath::Abs(First)>.999999 && Sign*Alignment(B)>.999999 && Sign*Alignment(C)>.999999)
+            Solid.SetTriangleGroup(Id, Sign>0. ? OuterRingGroup : InnerRingGroup);
+    }
+}
 
 void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid, const FVector* SphereOrigin,
-    const FArchitectCutVolume* Volume = nullptr, TConstArrayView<int8> Sources = {})
+    const FArchitectCutVolume* Volume = nullptr, TConstArrayView<int8> Sources = {},
+    const FArchitectCircleGrid* Circle = nullptr)
 {
     const FVector Center = Brick.Center;
     Brick = FArchitectBrickMesh();
@@ -606,7 +666,15 @@ void WriteCut(FArchitectBrickMesh& Brick, const FDynamicMesh3& Solid, const FVec
             continue;
         }
         const bool bSkin = SphereOrigin && Solid.GetTriangleGroup(Id) == SphereSkinGroup;
+        const int32 Start = Brick.Vertices.Num();
         Brick.Triangle(A, B, C, U, FVector::CrossProduct(Up, U), Center, bSkin ? SphereOrigin : nullptr);
+        if (Circle && Solid.HasTriangleGroups() && (!Sources.IsValidIndex(Id) || Sources[Id]==0))
+        {
+            const int32 Group = Solid.GetTriangleGroup(Id);
+            if (Group==OuterRingGroup || Group==InnerRingGroup)
+                for (int32 I=Start; I<Brick.Vertices.Num(); ++I)
+                    Brick.ShadeCorner(I,CylinderNormal(*Circle,Center+Brick.Vertices[I])*(Group==OuterRingGroup ? 1. : -1.));
+        }
     }
 }
 
@@ -1165,6 +1233,7 @@ static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
                 Solid.SetTriangleGroup(I, SphereSkinGroup);
         }
     }
+    else if (Target.Circle) MarkRingFaces(Solid,Brick,Target.Circle->Grid);
     TArray<int8> Sources;
     if (Volume.Sides.Num()>1)
     {
@@ -1183,7 +1252,7 @@ static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
         if (!Solid.IsClosed()) Cut.HoleFill(ConstrainedDelaunayTriangulate<double>, false, 0);
     }
     if (!Solid.IsClosed() || FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Solid).X) < 1.e-6) return false;
-    WriteCut(Brick, Solid, bSphere ? &Origin : nullptr, &Volume, Sources);
+    WriteCut(Brick, Solid, bSphere ? &Origin : nullptr, &Volume, Sources, Target.Circle ? &Target.Circle->Grid : nullptr);
     CaptureEdges(Brick, Solid);
     Brick.bFitted = true;
     return true;
@@ -1486,13 +1555,7 @@ static void ShadePaneTriangle(FArchitectBrickMesh& Brick, const FArchitectBlockT
     {
         const FVector P = Brick.Center + Local;
         if (!Wall.Circle) return (P-Origin).GetSafeNormal();
-        const auto& G = Wall.Circle->Grid;
-        const double Height = (P-G.Origin).Dot(G.Axis);
-        const FVector Radial = (P-G.Point(0.,0.,Height)).GetSafeNormal();
-        if (!G.bPlanetFollowing) return Radial;
-        // A spreading course follows a ray from the planet centre. Its
-        // normal is perpendicular both to that ray and to the ring tangent.
-        return (Radial-G.Axis*(Radial.Dot(P)/G.Axis.Dot(P))).GetSafeNormal();
+        return CylinderNormal(Wall.Circle->Grid,P);
     };
     if (Side==0.)
     {
@@ -1503,10 +1566,7 @@ static void ShadePaneTriangle(FArchitectBrickMesh& Brick, const FArchitectBlockT
     }
     for (int32 K=I; K<I+3; ++K)
     {
-        const FVector N = Outward(Brick.Vertices[K])*Side;
-        Brick.Normals[K] = N;
-        auto& X = Brick.Tangents[K].TangentX;
-        X = FVector::VectorPlaneProject(X,N).GetSafeNormal();
+        Brick.ShadeCorner(K,Outward(Brick.Vertices[K])*Side);
     }
 }
 
@@ -1714,6 +1774,7 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
                 return Faces.Project(P,G.Axis,(P-G.Origin).Dot(G.Axis)>Middle) - Brick.Center;
             });
             if (!Aligned.IsClosed() || !Aligned.TriangleCount()) return false;
+            MarkRingFaces(Aligned,Brick,G);
             for (int32 V : Aligned.VertexIndicesItr())
             {
                 const FVector P = Aligned.GetVertex(V) + Brick.Center;
@@ -1726,7 +1787,7 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
             TArray<int8> Sources;
             if (!RoundBoolean(Aligned,Rim,&Sources,true)) return false;
             const FArchitectCutVolume Volume(Rim);
-            WriteCut(Brick,Aligned,nullptr,&Volume,Sources);
+            WriteCut(Brick,Aligned,nullptr,&Volume,Sources,&G);
             Brick.bFitted = true;
         }
     }
@@ -1861,6 +1922,62 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectCylinderSkinTest, "Catalyst.Architect.Blocks.CylinderSkin",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectCylinderSkinTest::RunTest(const FString&)
+{
+    const FVector Axis = FVector(-.4,.5,.7).GetSafeNormal();
+    const FVector Ray = Axis.Cross(FVector::UpVector).GetSafeNormal();
+    for (bool bFollowing : {false,true})
+    {
+        const FArchitectCircleGrid G{FGuid::NewGuid(),Axis*137400.+Ray*12.,Axis,Ray,138.3216,{},bFollowing,{}};
+        // Check both sides of the seam and the course above the glazing.
+        for (int32 Sector : {0,3,G.Sectors(1,3)-1})
+        {
+            FArchitectBlockTarget Target{};
+            Target.Circle = FArchitectCircleTarget{G,{1,Sector,3}};
+            FArchitectBrickMesh Mesh;
+            if (!TestTrue(TEXT("Cylinder course"),BuildFittedCell(Mesh,Target))) return false;
+            for (bool bTrim : {false,true})
+            {
+                if (bTrim && !TestTrue(TEXT("Trim through course"),
+                    TrimBrick(Mesh,Target,FArchitectCut(FPlane(FVector::ZeroVector,Axis))))) return false;
+                int32 Inner = 0, Outer = 0, Flat = 0;
+                bool bCorrect = true;
+                for (int32 I=0; I<Mesh.Vertices.Num(); I+=3)
+                {
+                    const FVector Face = BrickNormal(Mesh.Vertices[I],Mesh.Vertices[I+1],Mesh.Vertices[I+2]);
+                    bCorrect &= Mesh.FaceNormal(I).Equals(Face,1.e-6);
+                    for (int32 K=I; K<I+3; ++K)
+                    {
+                        const FVector P = Mesh.Center+Mesh.Vertices[K];
+                        // Undo planetary spread at this height before computing
+                        // the circumferential tangent of an offset ring.
+                        const double Scale = bFollowing ? P.Dot(Axis)/(G.Origin.Dot(Axis)+G.CourseCm) : 1.;
+                        const FVector Around = Axis.Cross(P/Scale-G.Origin);
+                        const FVector N = Around.Cross(bFollowing ? P : Axis).GetSafeNormal();
+                        const double Dot = N.Dot(Face);
+                        if (FMath::Abs(Dot)<.9)
+                        {
+                            ++Flat;
+                            bCorrect &= Mesh.Normals[K].Equals(Face,1.e-6);
+                            continue;
+                        }
+                        if (Dot>0.) ++Outer; else ++Inner;
+                        bCorrect &= Mesh.Normals[K].Equals(N*FMath::Sign(Dot),1.e-6)
+                            && Mesh.Tangents[K].TangentX.IsUnit()
+                            && FMath::Abs(N.Dot(Mesh.Tangents[K].TangentX))<1.e-6;
+                    }
+                }
+                TestTrue(*FString::Printf(TEXT("Smooth walls, sharp ends, geometric contacts (following %d, sector %d, trim %d)"),
+                    bFollowing,Sector,bTrim), Inner && Outer && Flat && bCorrect);
+            }
+        }
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectFixtureTest, "Catalyst.Architect.Blocks.FixtureSection",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -2321,6 +2438,7 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
             for (int32 Id : Mesh.TriangleIndicesItr())
                 if (Id < Brick->SkinTriangles) Mesh.SetTriangleGroup(Id, SphereSkinGroup);
         }
+        else if (Target.Circle && !Target.PaneUnits()) MarkRingFaces(Mesh,*Brick,Target.Circle->Grid);
         return Mesh;
     };
     double OriginalVolume = 0.;
@@ -2454,7 +2572,7 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
         }
         const FVector Origin = Brick->SkinTriangles ? Target.CellGrid->Point(FVector::ZeroVector) : FVector::ZeroVector;
         FittedAgainst.Append(Brick->FittedAgainst);
-        WriteCut(*Brick, *Solid, Brick->SkinTriangles ? &Origin : nullptr);
+        WriteCut(*Brick, *Solid, Brick->SkinTriangles ? &Origin : nullptr, nullptr, {}, Target.Circle ? &Target.Circle->Grid : nullptr);
         Brick->bFitted = true;
         Brick->FittedAgainst = MoveTemp(FittedAgainst);
     }
@@ -2494,7 +2612,7 @@ bool UArchitectBlockWorld::PreviewFitsAgainst(const AActor& Block, const FVector
         for (int32 Index = 0; Index < Mesh.Indices.Num(); Index += 3)
         {
             const int32 A = Mesh.Indices[Index];
-            if (FVector::DotProduct(Mesh.Normals[A], Normal) < -.99
+            if (FVector::DotProduct(Mesh.FaceNormal(Index), Normal) < -.99
                 && FVector::DistSquared(Sample, FMath::ClosestPointOnTriangleToPoint(Sample,
                     Mesh.Vertices[A], Mesh.Vertices[Mesh.Indices[Index + 1]], Mesh.Vertices[Mesh.Indices[Index + 2]])) < .01)
             {
