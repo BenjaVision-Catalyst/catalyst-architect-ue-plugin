@@ -269,6 +269,7 @@ private:
     struct FPlanetBlocks
     {
         TSharedPtr<FArchitectRegions> Stored;
+        bool bRegionalCheckout = false;
         struct FAccepted { FGuid Id; int32 Order; };
         TMap<FArchitectBlockTarget, FAccepted> Accepted;
         // Derived from resident door records. Never part of a player's cut history.
@@ -297,6 +298,8 @@ private:
     void RefitPocketWall(AActor& Planet, const FTransform& Frame, const FArchitectBlockTarget& Wall);
     AActor* SpawnPiece(AActor& Planet, const FTransform& PlanetFrame, const FArchitectBrickMesh& Brick,
         FName Definition, const FGuid& PieceId, bool bCollisionOnly = false) const;
+    bool StagePiece(AActor& Planet, const FTransform& PlanetFrame, const FArchitectBlockTarget& Target,
+        FName Definition, const FGuid& Request);
     void AdmitPiece(FPlanetBlocks& State, AActor& Block, const FArchitectBlockTarget& Target,
         const FBox& Bounds, bool bCollisionOnly = false);
     void PublishPiece(FPlanetBlocks& State, AActor& Planet, const FReservation& Reservation);

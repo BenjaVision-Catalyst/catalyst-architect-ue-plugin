@@ -391,8 +391,8 @@ void UArchitectBlockWorld::SynchronizeEditedFaces(AActor& Planet, const FArchite
 
 bool UArchitectBlockWorld::TrackCell(AActor& Planet, const FCell& Cell, FName Definition, const FGuid& Id)
 {
-    if (GetWorld()->GetNetMode() != NM_Standalone) return false;
     auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
+    if (!State.bRegionalCheckout && GetWorld()->GetNetMode() != NM_Standalone) return false;
     if (!State.Stored) State.Stored = MakeShared<FArchitectRegions>();
     if (const auto* Actor = State.Slots.FindRef({Cell,{}}).Get();
         Actor && Actor->ActorHasTag(TEXT("CatalystArchitectFittedBrick"))) return true;
@@ -545,6 +545,7 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
 void UArchitectBlockWorld::EnableRegionStreaming(AActor& Planet)
 {
     auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
+    State.bRegionalCheckout = true;
     if (!State.Stored) State.Stored = MakeShared<FArchitectRegions>();
     if (!State.Stored->Stream)
     {

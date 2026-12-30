@@ -1450,7 +1450,9 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
         }
         if (bAttached || PreparedMesh->bFitted)
         {
-            if (!Reserve(Planet, Frame, Target, Definition, Id)) return false;
+            // Reconstruct accepted geometry locally without authorizing a new placement.
+            if (!(State.bRegionalCheckout ? StagePiece(Planet, Frame, Target, Definition, Id)
+                : Reserve(Planet, Frame, Target, Definition, Id))) return false;
             Finish(Id, true);
             Actor = State.Slots.FindRef(Target).Get();
             if (!Actor) return false;
@@ -2827,9 +2829,16 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
 bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame,
     const FArchitectBlockTarget& Target, FName Definition, const FGuid& Request)
 {
+    if (!Planet.HasAuthority() || GetWorld()->GetNetMode() == NM_Client) return false;
+    return StagePiece(Planet, PlanetFrame, Target, Definition, Request);
+}
+
+bool UArchitectBlockWorld::StagePiece(AActor& Planet, const FTransform& PlanetFrame,
+    const FArchitectBlockTarget& Target, FName Definition, const FGuid& Request)
+{
     const auto* Surface = Surfaces.Find(Definition);
     if ((Surface && Surface->bPane) != (Target.PaneUnits()>0)) return false;
-    if (!Planet.HasAuthority() || GetWorld()->GetNetMode() == NM_Client || !IsBlockDefinition(Definition)
+    if (!IsBlockDefinition(Definition)
         || Pending.Contains(Request) || !Prepare(Planet, PlanetFrame, Target))
     {
         return false;
@@ -2844,7 +2853,9 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
     auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
     State.Slots.Add(Target, Block);
     TSharedPtr<FArchitectPiece> Piece;
-    if (GetWorld()->GetNetMode() != NM_Standalone)
+    // Regional peers load the same committed page. Publishing a second Fast
+    // Array would duplicate its geometry and bypass page retirement.
+    if (!State.bRegionalCheckout && GetWorld()->GetNetMode() != NM_Standalone)
     {
         Piece = MakeShared<FArchitectPiece>();
         Piece->Id = Request;
@@ -2886,7 +2897,9 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     Params.Owner = &Planet;
     // Region replication reconstructs each piece locally. Movement corrections still
     // need the exact same address for the pawn's movable floor on both peers.
-    const bool bNetworked = GetWorld()->GetNetMode() != NM_Standalone;
+    const auto* Checkout = Planets.Find(FObjectKey(&Planet));
+    const bool bNetworked = GetWorld()->GetNetMode() != NM_Standalone
+        && !(Checkout && Checkout->bRegionalCheckout);
     if (bNetworked)
     {
         if (!PieceId.IsValid()) return nullptr;
@@ -3056,7 +3069,7 @@ void UArchitectBlockWorld::Finish(const FGuid& Request, bool bConfirmed)
     if (bConfirmed && Block && State && Planet)
     {
         AdmitPiece(*State, *Block, Reserved.Target, Reserved.Bounds);
-        if (GetWorld()->GetNetMode() != NM_Standalone)
+        if (Reserved.Piece)
             State->Accepted.Add(Reserved.Target, FPlanetBlocks::FAccepted{Request, State->NextOrder++});
         if (Reserved.Piece)
         {
