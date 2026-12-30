@@ -25,7 +25,9 @@ bool FArchitectDoor::Fit(const FArchitectBlockTarget& Target)
     }
     if (Top-Bottom<2 || int64(Top-Bottom)*(High-Low)!=P.Cells.Num()) return false;
     Border = P.FrameMaterial.IsNone() ? 0. : 5.;
-    const double HalfDepth = Border ? 2.5 : .5;
+    bPocket = P.bPocket;
+    // Keep both surfaces of a retracted frameless leaf inside the wall.
+    const double HalfDepth = Border ? 2.5 : (bPocket ? 1.5 : .5);
     // Use the actual two wall planes, including cube-face skew. The rigid
     // leaf must fit even at the narrowest part of a diverging radial wall.
     const auto Point = [&](double Column, double Depth, double Radius)
@@ -81,6 +83,15 @@ static bool Separating(double Along, double Side, double From, double To)
     return LocalX>1. && LocalY*(To-From)<0.;
 }
 
+// Movement can run before the next fixture update. Start retracting one
+// capsule diameter ahead of contact so the trailing edge clears the player
+// even if a long movement step crosses that last diameter in a single frame.
+static constexpr double PocketOpenSeconds = .32;
+static bool InPocketApproach(double Distance, double Radius, double Speed)
+{
+    return Distance <= 2.*Radius+Speed*PocketOpenSeconds;
+}
+
 bool FArchitectDoor::Step(UProceduralMeshComponent& Leaf, const FTransform& Frame,
     const FVector& Origin, double Delta)
 {
@@ -116,14 +127,43 @@ bool FArchitectDoor::Step(UProceduralMeshComponent& Leaf, const FTransform& Fram
         const double Arrival = Distance/FMath::Max(1.,FMath::Abs(Through));
         const double Crossing = Along+Velocity.Dot(X)*Arrival;
         const bool bApproach = Through*Side<0. && FMath::Abs(Through)>5. &&
-            Arrival<.28 && Crossing>0. && Crossing<Span;
-        if (bApproach && !Direction) Direction = Through>0. ? 1. : -1.;
+            (bPocket ? InPocketApproach(Distance,Radius,FMath::Abs(Through)) : Arrival<.28) &&
+            Crossing>0. && Crossing<Span;
+        if (bApproach && !bPocket && !Direction) Direction = Through>0. ? 1. : -1.;
         if (bApproach) Speed = FMath::Max(Speed,FMath::Abs(Through));
+        if (bPocket)
+        {
+            bOccupied |= bApproach || (FMath::Abs(Side)<Radius+12. && Along>-Radius && Along<Span+Radius);
+            continue;
+        }
         // Keep the swing clear until the trailing edge of the capsule
         // has left the leaf's travel, even if the player stops mid-stride.
         const bool bInSwing = Direction && Side*Direction >= 0. &&
             FMath::Square(Along)+FMath::Square(Side)<FMath::Square(Span+Radius);
         bOccupied |= bApproach || ((FMath::Abs(Side)<Radius+8. || bInSwing) && Along>0. && Along<Span);
+    }
+    if (bPocket)
+    {
+        Hold = bOccupied ? .25 : FMath::Max(0.,Hold-Delta);
+        const double Track = Travel();
+        const double Next = FMath::FInterpConstantTo(Slide,Hold>0. ? Track : 0.,
+            Delta,Track/(Hold>0. ? PocketOpenSeconds : .6));
+        if (Next==Slide) return false;
+        // Retraction only vacates the aperture. On return, sweep the
+        // newly occupied strip, excluding the receiving wall and jamb.
+        if (Next<Slide)
+        {
+            const double Start = FMath::Max(0.,Span-Slide);
+            const double End = Span-Next;
+            if (End>Start && World->OverlapBlockingTestByChannel(
+                Hinge+X*((Start+End)*.5),FRotationMatrix::MakeFromXZ(X,Z).ToQuat(),ECC_Pawn,
+                FCollisionShape::MakeBox(FVector((End-Start)*.5,.5,LeafHeight()*.5)),
+                FCollisionQueryParams(SCENE_QUERY_STAT(ArchitectPocketDoor),true,Leaf.GetOwner())))
+                return false;
+        }
+        Slide = Next;
+        Leaf.SetWorldTransform(PocketPose(Slide,Origin)*Frame);
+        return true;
     }
     if (!Direction) return false;
     Hold = bOccupied ? .2 : FMath::Max(0.,Hold-Delta);
@@ -177,6 +217,56 @@ bool FArchitectDoor::Step(UProceduralMeshComponent& Leaf, const FTransform& Fram
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectPocketTest,"Catalyst.Architect.Blocks.PocketDoor",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectPocketTest::RunTest(const FString&)
+{
+    // Recorded FirstPlanet approach. At 87 cm from the track, movement
+    // advanced 55 cm before the next door update. No leaf may remain there.
+    for (double Speed : {157.,450.})
+    {
+        double Distance = 350.;
+        double Fraction = 0.;
+        while (Distance>87.)
+        {
+            if (InPocketApproach(Distance-50.,50.,Speed))
+                Fraction = FMath::Min(1.,Fraction+1./(30.*PocketOpenSeconds));
+            Distance -= Speed/30.;
+        }
+        TestEqual(TEXT("Trailing edge clears before a long movement step"),Fraction,1.);
+    }
+    TestFalse(TEXT("Distant walk does not activate the door"), InPocketApproach(350.,50.,157.));
+    for (int32 Axis : {0,1})
+    for (int32 End : {0,1})
+    for (int32 Depth : {0,500,1000})
+    for (bool Framed : {false,true})
+    {
+        FArchitectBlockTarget Target{};
+        Target.Cell = FArchitectCell::At(FVector(-15000.,24000.,130000.));
+        auto Fit = MakeShared<FArchitectVolumeFit>();
+        Target.VolumeFit = Fit;
+        auto& P = Fit->Pane.Emplace();
+        P.Axis = Axis;
+        P.Hinge = End;
+        P.Depth = Depth;
+        P.bPocket = true;
+        if (Framed) P.FrameMaterial=TEXT("PolishedGraniteBlock");
+        auto Top=Target.Cell;
+        ++Top.RadiusMeters;
+        P.Cells={Target.Cell,Top};
+        FArchitectDoor Door;
+        if (!TestTrue(TEXT("Fitted pocket"),Door.Fit(Target) && Door.bPocket)) return false;
+        const FVector Origin = Target.Cell.Center();
+        const auto Open = Door.PocketPose(Door.Travel(),Origin);
+        const auto Tip = Open.TransformPosition(Door.Pivot()+Door.Across*Door.Length()-Origin);
+        TestTrue(TEXT("Trailing edge clears the jamb"),(Tip-Door.Pivot()).Dot(Door.Across)<=-.99);
+        TestTrue(TEXT("No depth drift"),FMath::Abs((Open.GetLocation()-Origin).Dot(Door.Normal))<.001);
+        TestTrue(TEXT("Track returns to origin"),Door.PocketPose(0.,Origin).GetLocation()==Origin);
+    }
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectDoorTest,"Catalyst.Architect.Blocks.SwingDoor",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

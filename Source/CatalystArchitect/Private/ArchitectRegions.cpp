@@ -421,7 +421,7 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
                 if (Part==Leaf || Part->GetFName()==TEXT("ArchitectDoorFrame"))
                     Part->SetCollisionEnabled(bNear ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
         }
-        if (bNear || D.Angle!=0.)
+        if (bNear || D.IsOpen())
         {
             const auto& Address = State->ActorTargets.FindChecked(FObjectKey(Leaf->GetOwner()));
             Piece.bMoved |= D.Step(*Leaf,Frame,Address.Center(),GetWorld()->GetDeltaSeconds());

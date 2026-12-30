@@ -1713,12 +1713,25 @@ static bool BuildDoor(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
     if (D.Border)
     {
         for (double Side : {-1.,1.})
-            Box(D.Center+D.Across*(Side*.5*(D.Width-D.Border))-D.Up*(D.Border*.5),
-                D.Border,5.,D.Height-D.Border);
+        {
+            const auto Jamb = D.Center+D.Across*(Side*.5*(D.Width-D.Border))-D.Up*(D.Border*.5);
+            if (D.bPocket && Side<0.)
+            {
+                // Leave a central slot for the 1 cm leaf plus running clearance.
+                for (double Face : {-1.,1.})
+                    Box(Jamb+D.Normal*(Face*1.625),D.Border,1.75,D.Height-D.Border);
+            }
+            else Box(Jamb,D.Border,5.,D.Height-D.Border);
+        }
         Box(D.Center+D.Up*((D.Height-D.Border)*.5),D.Width,5.,D.Border);
     }
-    // Both swing arcs share the existing placement projection.
     const FVector Base = D.Pivot()-D.Up*(D.LeafHeight()*.5);
+    if (D.bPocket)
+    {
+        // Show the track on the same projection used for swing arcs.
+        Brick.Edges.Emplace(Base+D.Across*D.Length(),Base-D.Across*D.Travel());
+        return true;
+    }
     for (double Side : {-1.,1.})
     {
         FVector Last = Base+D.Across*D.Length();
@@ -2370,7 +2383,7 @@ static bool SameFit(const TSharedPtr<const FArchitectVolumeFit>& A, const TShare
     if (A==B) return true;
     if (!A || !B || A->Sources.Num()!=B->Sources.Num() || A->Pane.IsSet()!=B->Pane.IsSet()) return false;
     if (A->Pane && (A->Pane->Axis!=B->Pane->Axis || A->Pane->Depth!=B->Pane->Depth
-        || A->Pane->Hinge!=B->Pane->Hinge || A->Pane->FrameMaterial!=B->Pane->FrameMaterial || A->Pane->Cells!=B->Pane->Cells)) return false;
+        || A->Pane->bPocket!=B->Pane->bPocket || A->Pane->Hinge!=B->Pane->Hinge || A->Pane->FrameMaterial!=B->Pane->FrameMaterial || A->Pane->Cells!=B->Pane->Cells)) return false;
     for (int32 I=0; I<A->Sources.Num(); ++I)
         if (A->Sources[I].Piece!=B->Sources[I].Piece || A->Sources[I].Reference()!=B->Sources[I].Reference()) return false;
     return true;
@@ -2797,7 +2810,7 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
         if (Brick.bDoor)
         {
             // Both components belong to one cutter target. Only the leaf
-            // rotates. Attach the jambs directly to the planet.
+            // moves. Attach the jambs directly to the planet.
             auto* Jambs = NewObject<UProceduralMeshComponent>(Block,TEXT("ArchitectDoorFrame"));
             Jambs->SetWorldTransform(Mesh->GetComponentTransform());
             Jambs->SetCollisionProfileName(BlockCollisionProfile);

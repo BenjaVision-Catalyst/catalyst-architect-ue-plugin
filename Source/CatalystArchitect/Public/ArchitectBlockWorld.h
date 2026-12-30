@@ -149,7 +149,8 @@ struct CATALYSTARCHITECT_API FArchitectFixtureSection
 struct CATALYSTARCHITECT_API FArchitectPane : FArchitectFixtureSection
 {
     FName FrameMaterial;
-    // Opening-relative column end. INDEX_NONE is a fixed sheet.
+    // Opening-relative hinge or pocket end. INDEX_NONE is a fixed sheet.
+    bool bPocket = false;
     int32 Hinge = INDEX_NONE;
 };
 
