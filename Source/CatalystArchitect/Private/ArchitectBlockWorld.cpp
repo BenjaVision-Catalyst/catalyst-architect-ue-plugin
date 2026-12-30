@@ -3,7 +3,9 @@
 #include "ArchitectBuildRegion.h"
 #include "ArchitectRegions.h"
 
+#include "BoxTypes.h"
 #include "DynamicMesh/DynamicMesh3.h"
+#include "DynamicMeshEditor.h"
 #include "Engine/World.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -1428,13 +1430,18 @@ static bool RemovedPart(FArchitectBrickMesh& Part, const FArchitectVolumeFit::FS
     return true;
 }
 
+static FVector SectionNormal(const FArchitectFixtureSection& Section, const FTransform& Frame)
+{
+    const FVector Lo = Section.Boundary(false).GetNormal(), Hi = Section.Boundary(true).GetNormal();
+    return Frame.TransformVectorNoScale(FMath::Lerp(Lo,Hi,Section.Depth/1000.).GetSafeNormal());
+}
+
 static bool SliceFixture(FDynamicMesh3& Opening, const FArchitectFixtureSection& Section,
     const FArchitectBlockTarget& Wall, FVector Center, double Thickness)
 {
     const double D = Section.Depth/1000.;
-    const FPlane Lo = Section.Boundary(false), Hi = Section.Boundary(true);
     const FTransform Frame = Wall.CellGrid ? Wall.CellGrid->BodyFromGrid : FTransform::Identity;
-    const FVector Normal = Frame.TransformVectorNoScale(FMath::Lerp(Lo.GetNormal(),Hi.GetNormal(),D).GetSafeNormal());
+    const FVector Normal = SectionNormal(Section,Frame);
     for (const double Side : {-1.,1.})
     {
         if (Side<0. ? Section.Depth==0 : Section.Depth==1000) continue;
@@ -1471,7 +1478,7 @@ static bool ShellSection(FDynamicMesh3& Mesh, const FArchitectBlockTarget& Slot,
 
 // Boolean fitting and the frame inset emit independent triangle corners.
 // Recover the two glass skins from their owning wall, after the final cut.
-// Keep the actual triangle planes for the reveal, bevel and frame.
+// Keep the actual triangle planes for the reveal and frame.
 static void ShadePaneTriangle(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Wall, int32 I, double Side = 0.)
 {
     const FVector Origin = Wall.CellGrid ? Wall.CellGrid->BodyFromGrid.GetLocation() : FVector::ZeroVector;
@@ -1504,20 +1511,21 @@ static void ShadePaneTriangle(FArchitectBrickMesh& Brick, const FArchitectBlockT
 }
 
 // Inset only the two exposed skins of the final, joined opening. Interior
-// cell edges have already been removed. The bevel and glass share vertices
-// and form one closed collision surface even on a curved wall.
+// cell edges have already been removed. Keep the rim at the wall face,
+// then stitch a square return to the recessed glass on each side.
 static bool FrameWindow(FArchitectBrickMesh& Brick, FDynamicMesh3& Solid,
     const FArchitectBlockTarget& Wall, const FArchitectPane& Pane, double Thickness)
 {
     const FTransform Frame = Wall.CellGrid ? Wall.CellGrid->BodyFromGrid : FTransform::Identity;
+    const FVector PlaneNormal = Pane.Axis==2 ? FVector::ZeroVector : SectionNormal(Pane,Frame);
     const auto NormalAt = [&](FVector Local)
     {
         const FVector Point = Local+Brick.Center;
         if (Pane.Axis!=2)
-            return Frame.TransformVectorNoScale(Pane.Boundary(false).GetNormal());
+            return PlaneNormal;
         if (!Wall.Circle) return (Point-Frame.GetLocation()).GetSafeNormal();
         const auto& G = Wall.Circle->Grid;
-        return FVector::VectorPlaneProject(Point-G.Origin,G.Axis).GetSafeNormal();
+        return (Point-G.Point(0.,0.,(Point-G.Origin).Dot(G.Axis))).GetSafeNormal();
     };
     FInsetMeshRegion Inset(&Solid);
     Inset.InsetDistance = 5.;
@@ -1532,22 +1540,59 @@ static bool FrameWindow(FArchitectBrickMesh& Brick, FDynamicMesh3& Solid,
         Inset.Triangles.Add(Id);
     }
     if (!Glass.Num() || !Inset.Apply() || Inset.InsetRegions.Num()!=2 || !Solid.IsClosed()) return false;
+    FDynamicMeshEditor Editor(&Solid);
+    const double Recess = (Thickness - 1.) * .5;
     for (const auto& Region : Inset.InsetRegions)
     {
-        const int32 First = Region.InitialTriangles[0];
-        const double Sign = FMath::Sign(Solid.GetTriNormal(First).Dot(NormalAt(Solid.GetTriCentroid(First))));
-        TSet<int32> Skin;
-        for (int32 Id : Region.InitialTriangles)
+        const double Sign = Glass.FindChecked(Region.InitialTriangles[0]);
+        const auto SkinVertices = [&]()
         {
-            const auto Tri = Solid.GetTriangle(Id);
-            for (int32 K=0; K<3; ++K) Skin.Add(Tri[K]);
+            TSet<int32> Vertices;
+            for (int32 Id : Region.InitialTriangles)
+            {
+                const auto Tri = Solid.GetTriangle(Id);
+                for (int32 K=0; K<3; ++K) Vertices.Add(Tri[K]);
+            }
+            return Vertices;
+        };
+        // The inset projects onto triangle chords. Put its new lip and skin
+        // back on the actual course before separating them. The boundary
+        // fitted against the wall stays untouched.
+        if (Pane.Axis==2)
+        {
+            const double Inner = Wall.Circle ? Wall.Circle->Grid.Radius(Wall.Circle->Slot.Ring)
+                : Wall.Cell.RadiusMeters*100.;
+            const double Radius = Inner+(100.-Thickness)*(Pane.Depth/1000.)+(Sign>0. ? Thickness : 0.);
+            for (int32 V : SkinVertices())
+            {
+                const FVector P = Solid.GetVertex(V)+Brick.Center;
+                FVector AxisPoint = Frame.GetLocation();
+                if (Wall.Circle)
+                {
+                    const auto& G = Wall.Circle->Grid;
+                    AxisPoint = G.Point(0.,0.,(P-G.Origin).Dot(G.Axis));
+                }
+                const double R = Wall.Circle ? RingRadius(Wall.Circle->Grid,P) : (P-AxisPoint).Length();
+                if (R<=UE_DOUBLE_SMALL_NUMBER) return false;
+                Solid.SetVertex(V,AxisPoint-Brick.Center+(P-AxisPoint)*(Radius/R));
+            }
         }
-        for (int32 V : Skin)
+        // Moving the shared inset loop alone bevels the entire frame face.
+        // Disconnect it so the front of the frame keeps its full width.
+        TArray<FDynamicMeshEditor::FLoopPairSet> Loops;
+        if (!Editor.DisconnectTriangles(Region.InitialTriangles,Loops,false) || Loops.IsEmpty()) return false;
+        for (int32 V : SkinVertices())
         {
             const FVector Point = Solid.GetVertex(V);
-            Solid.SetVertex(V,Point-NormalAt(Point)*(Sign*.5*(Thickness-1.)));
+            Solid.SetVertex(V,Point-NormalAt(Point)*(Sign*Recess));
+        }
+        for (const auto& Loop : Loops)
+        {
+            FDynamicMeshEditResult Return;
+            if (!Editor.StitchVertexLoopsMinimal(Loop.InnerVertices,Loop.OuterVertices,Return)) return false;
         }
     }
+    if (!Solid.IsClosed()) return false;
     for (bool bGlass : {true,false})
     {
         for (int32 Id : Solid.TriangleIndicesItr())
@@ -1910,6 +1955,49 @@ bool FArchitectFixtureTest::RunTest(const FString&)
             {
                 TestTrue(TEXT("Two finishes"),Window.GlassCorners>0 && Window.GlassCorners<Window.Indices.Num());
                 CheckShading(Window);
+                // Every corner along the glazing perimeter must have a
+                // 2 cm frame edge running straight out to its own face.
+                TSet<FVector> Glazing;
+                for (int32 I=0; I<Window.GlassCorners; ++I) Glazing.Add(Window.Vertices[I]);
+                const FVector Plane = Pane.Axis==2 ? FVector::ZeroVector : SectionNormal(Pane,Frame);
+                TSet<FVector> Rim, Returns;
+                int32 Front = 0, Back = 0;
+                for (int32 I=Window.GlassCorners; I<Window.Vertices.Num(); I+=3)
+                {
+                    for (int32 K=0; K<3; ++K)
+                    {
+                        const FVector A = Window.Vertices[I+K];
+                        if (!Glazing.Contains(A)) continue;
+                        Rim.Add(A);
+                        // Measure the rebate geometrically, independently of
+                        // the shading normal of any incident cut triangle.
+                        const FVector P = A+Window.Center;
+                        FVector Axis = Plane;
+                        double Side = Plane.Dot(P-Frame.GetLocation())-(.5-T)*5.;
+                        if (Wall.Circle)
+                        {
+                            const auto& G = Wall.Circle->Grid;
+                            Axis = (P-G.Point(0.,0.,(P-G.Origin).Dot(G.Axis))).GetSafeNormal();
+                            Side = RingRadius(G,P)-G.Radius(Wall.Circle->Slot.Ring)-95.*T-2.5;
+                        }
+                        else if (Pane.Axis==2)
+                        {
+                            Axis = (P-Frame.GetLocation()).GetSafeNormal();
+                            Side = (P-Frame.GetLocation()).Length()-C.RadiusMeters*100.-95.*T-2.5;
+                        }
+                        if (FMath::Abs(FMath::Abs(Side)-.5)>.01) continue;
+                        for (int32 J=0; J<3; ++J)
+                        {
+                            const FVector Edge = Window.Vertices[I+J]-A;
+                            if (!Edge.Equals(Axis*(2.*FMath::Sign(Side)),1.e-6)) continue;
+                            Returns.Add(A);
+                            if (Side>0.) ++Front; else ++Back;
+                        }
+                    }
+                }
+                TestTrue(*FString::Printf(TEXT("%s square 2 cm returns on both sides (%d/%d corners, %d front, %d back)"),
+                    *Label,Returns.Num(),Rim.Num(),Front,Back),
+                    Front && Back && Rim.Num()==Returns.Num());
                 TestTrue(TEXT("Closed window"),WeldTriangles(Window.Indices.Num(),[&](int32 J)
                     { return Window.Vertices[Window.Indices[J]]; }).IsClosed());
             }
@@ -1951,6 +2039,23 @@ bool FArchitectPaneTest::RunTest(const FString&)
                 const double A = Pane.Boundary(false).PlaneDot(P), B = -Pane.Boundary(true).PlaneDot(P);
                 TestTrue(TEXT("One cm inside reveal"),A>=-.001 && B>=-.001 && FMath::Abs(A*(1-T)-B*T)<=1.001);
             }
+            // The aim references the outside of the frame. At either snap
+            // the nearest stone face is flush and the glass is 2 cm in.
+            Pane.FrameMaterial = TEXT("GraniteBlock");
+            FArchitectBrickMesh Window;
+            if (!TestTrue(TEXT("Four-cell framed window"),BuildFittedCell(Window,Target))) return false;
+            Pane.FrameMaterial = NAME_None;
+            FInterval1d FrameDepth, GlassDepth;
+            for (int32 I=0; I<Window.Vertices.Num(); ++I)
+            {
+                const FVector P = Window.Vertices[I]+Window.Center;
+                const double Z = FMath::Lerp(Pane.Boundary(false).PlaneDot(P),Pane.Boundary(true).PlaneDot(P),T);
+                (I<Window.GlassCorners ? GlassDepth : FrameDepth).Contain(Z);
+            }
+            TestTrue(TEXT("5 cm frame aligned to the targeted section"),
+                FMath::Abs(FrameDepth.Min+5.*T)<.001 && FMath::Abs(FrameDepth.Max-5.*(1.-T))<.001);
+            TestTrue(TEXT("1 cm sheet centred between the two frame faces"),
+                FMath::Abs(GlassDepth.Min-FrameDepth.Min-2.)<.001 && FMath::Abs(FrameDepth.Max-GlassDepth.Max-2.)<.001);
         }
     }
     return true;
