@@ -15,6 +15,11 @@ struct CATALYSTARCHITECT_API FArchitectDoorPose
     UPROPERTY() FGuid Piece;
     UPROPERTY() int16 Position = 0; // signed fraction of a quarter turn or track
     bool operator==(const FArchitectDoorPose&) const = default;
+    static int16 ForPiece(TConstArrayView<FArchitectDoorPose> Snapshot, FGuid Id)
+    {
+        const auto* Pose = Snapshot.FindByPredicate([Id](const auto& Entry){ return Entry.Piece==Id; });
+        return Pose ? Pose->Position : 0;
+    }
 };
 
 // Optional game renderer. The source remains authoritative through swaps.
@@ -221,7 +226,8 @@ public:
     bool TrackCell(AActor& Planet, const FArchitectCell& Cell, FName Definition, const FGuid& Id);
     /** Called once per accepted record, in Fabric append order, including on checkout. */
     bool TrackPlacement(AActor& Planet, const FTransform& Frame, const FArchitectBlockTarget& Target,
-        FName Definition, FGuid Id, TConstArrayView<FArchitectCutVolume> LocalCuts = {});
+        FName Definition, FGuid Id, TConstArrayView<FArchitectCutVolume> LocalCuts = {},
+        TConstArrayView<FArchitectDoorPose> Received = {});
     // Preflight the exact solid before the authoritative edit. Install only after confirmation.
     TSharedPtr<FArchitectBrickMesh> PrepareTrim(const AActor& Planet, const FArchitectBlockTarget& Target,
         FGuid Id, const FArchitectCutVolume& LocalCut) const;

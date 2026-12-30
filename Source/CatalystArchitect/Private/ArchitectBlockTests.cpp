@@ -62,6 +62,16 @@ bool FArchitectRecessTest::RunTest(const FString&)
         TestTrue(TEXT("Address retained"),Blocks->PieceAt(*Planet,Wall)==HostId);
         if (!TestTrue(TEXT("Retire the fixture"),Blocks->UnloadPlacement(*Planet,Door,DoorId))) return false;
         TestTrue(TEXT("Full stone returns"),FMath::IsWithin(Distance(0.),0.,3.));
+        // Rejoin with the same door or its replacement. An open leaf now
+        // occupies the recess, so check passage across the doorway instead.
+        const FArchitectDoorPose Snapshot{DoorId,32767};
+        const FGuid Installed = End ? DoorId : FGuid::NewGuid();
+        if (!TestTrue(TEXT("Rejoin"),Blocks->TrackPlacement(*Planet,Frame,Door,TEXT("GlassPocketDoor"),Installed,
+            {},{&Snapshot,1}))) return false;
+        FHitResult Leaf;
+        const bool bBlocked = World->LineTraceSingleByChannel(Leaf,D.Center-D.Normal*40.,D.Center+D.Normal*40.,ECC_Visibility);
+        TestEqual(TEXT("Only the matching snapshot opens collision at install"),bBlocked,!End);
+        if (!TestTrue(TEXT("Unload after rejoin"),Blocks->UnloadPlacement(*Planet,Door,Installed))) return false;
         if (!TestTrue(TEXT("Release wall"),Blocks->UnloadPlacement(*Planet,Host,HostId))) return false;
     }
     return true;

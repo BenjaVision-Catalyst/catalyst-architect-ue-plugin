@@ -438,9 +438,8 @@ bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Fra
             if (!D.IsOpen() && Received.IsEmpty()) continue;
             const auto& Address = State->ActorTargets.FindChecked(FObjectKey(Leaf->GetOwner()));
             const auto* Saved = State->Accepted.Find(Address);
-            const auto* Pose = Saved ? Received.FindByPredicate(
-                [&](const FArchitectDoorPose& P){ return P.Piece==Saved->Id; }) : nullptr;
-            Piece.bMoved |= D.Follow(Pose ? Pose->Position : 0,*Leaf,Frame,Address.Center());
+            const int16 Position = Saved ? FArchitectDoorPose::ForPiece(Received,Saved->Id) : 0;
+            Piece.bMoved |= D.Follow(Position,*Leaf,Frame,Address.Center());
         }
         else if (bNear || D.IsOpen())
         {

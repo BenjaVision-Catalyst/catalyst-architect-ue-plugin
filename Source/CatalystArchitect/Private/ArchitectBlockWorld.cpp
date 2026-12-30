@@ -1421,7 +1421,8 @@ bool UArchitectBlockWorld::InstallTrim(AActor& Planet, const FTransform& Frame, 
 }
 
 bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Frame,
-    const FArchitectBlockTarget& Target, FName Definition, FGuid Id, TConstArrayView<FArchitectCutVolume> LocalCuts)
+    const FArchitectBlockTarget& Target, FName Definition, FGuid Id, TConstArrayView<FArchitectCutVolume> LocalCuts,
+    TConstArrayView<FArchitectDoorPose> Received)
 {
     auto& State = Planets.FindOrAdd(FObjectKey(&Planet));
     if (!Id.IsValid() || State.Accepted.Contains(Target)) return false;
@@ -1466,6 +1467,15 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
     // second, closed copy of the leaf into the static regional mesh.
     if (Actor && Target.PaneUnits() && Target.VolumeFit->Pane->Hinge!=INDEX_NONE)
     {
+        // A late join can receive motion before geometry. Install the live
+        // collider with the leaf, before the next periodic residency pass.
+        if (const int16 Position = FArchitectDoorPose::ForPiece(Received,Id))
+        {
+            auto* Leaf = State.Placed.FindByPredicate([Actor](const FPresentedBlock& Part)
+                { return Part.Door && Part.Native.Get()==Actor->GetRootComponent(); });
+            if (!Leaf || !Leaf->Native.IsValid()) return false;
+            Leaf->bMoved |= Leaf->Door->Follow(Position,*Leaf->Native.Get(),Frame,Target.Center());
+        }
         if (!State.Stored) State.Stored = MakeShared<FArchitectRegions>();
         State.Accepted.Add(Target, FPlanetBlocks::FAccepted{Id, State.NextOrder++});
         UpdatePocket(Planet,Frame,Target,Id,true);

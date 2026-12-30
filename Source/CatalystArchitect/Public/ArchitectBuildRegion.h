@@ -18,6 +18,13 @@ struct CATALYSTARCHITECT_API FArchitectAddress
     FArchitectSurveyCellGrid SurveyGrid;
     UPROPERTY()
     int32 FixtureDepth = INDEX_NONE;
+    UPROPERTY()
+    int32 FixtureAxis = INDEX_NONE;
+    UPROPERTY()
+    int32 FixtureJamb = INDEX_NONE;
+    // A queued fit may keep the same anchor while its footprint changes.
+    UPROPERTY()
+    TArray<FArchitectCell> FixtureCells;
 
     static FArchitectAddress FromTarget(const FArchitectBlockTarget& Target);
     FArchitectBlockTarget ToTarget() const;
