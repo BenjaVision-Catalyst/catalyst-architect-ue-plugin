@@ -1516,19 +1516,26 @@ static bool CombineSolids(FDynamicMesh3& A, FDynamicMesh3& B, FMeshBoolean::EBoo
 // just an edge, or have incompatible triangulation on a common face.
 static bool CylinderVoid(const FArchitectBlockTarget& Target, FVector Center, FDynamicMesh3& Result)
 {
-    if (!Target.Circle || Target.Circle->Grid.bPlanetFollowing || Target.VolumeFit->Sources.Num()<2) return false;
+    if (!Target.Circle || Target.VolumeFit->Sources.Num()<2) return false;
     TSet<FArchitectCell> Cells;
     TOptional<FArchitectCut> Rim;
     for (const auto& S : Target.VolumeFit->Sources)
     {
         const auto& C = S.Parent.Cell;
+        // A radial slot owns exactly one planet shell. Never join across
+        // courses or extend its cap through a different parent's layer.
+        if (Target.Circle->Grid.bPlanetFollowing)
+        {
+            const auto Course = Target.ParentCourse(S.Parent);
+            if (!Course || *Course != Target.Circle->Slot.Layer) return false;
+        }
         if (S.Parent.GridId().IsValid() || S.Parent.VolumeFit || !C.RadiusMeters || Cells.Contains(C)
             || FArchitectCell::Resolution(C.RadiusMeters+1)!=FArchitectCell::Resolution(C.RadiusMeters)) return false;
         Cells.Add(C);
         if (S.bWhole && S.Strokes.IsEmpty()) continue;
         if (S.bWhole || S.Strokes.Num()!=1 || S.Strokes[0].Sides.Num()!=1) return false;
         const auto Cut = S.Strokes[0].Sides[0].RelativeTo(Center-S.Parent.Center());
-        if (Cut.Radius>=0. || Cut.Axis.IsZero() || (Rim && !Rim->Matches(Cut))) return false;
+        if (!Cut.Radius || Cut.Axis.IsZero() || (Rim && !Rim->Matches(Cut))) return false;
         Rim = Cut;
     }
     if (!Rim) return false;
@@ -1994,7 +2001,7 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
     bool bRadialCourse = true;
     double CoreEquator = 0.;
     const bool bSharedCylinder = CylinderVoid(Target, Brick.Center, Void);
-    if (bSharedCylinder) bRadialCourse = false;
+    if (bSharedCylinder) bRadialCourse = Target.Circle->Grid.bPlanetFollowing;
     for (const auto& Source : Target.VolumeFit->Sources)
     {
         if (bSharedCylinder) break;
@@ -2104,6 +2111,10 @@ static bool BuildFittedCell(FArchitectBrickMesh& Brick, const FArchitectBlockTar
             break;
         }
     }
+    // MeshBoolean welds the split boundary onto its first operand. Keep
+    // the shared wall as the reference at radial seams. The wedge caps
+    // extend past that wall and must not determine the final surface.
+    if (bSharedCylinder && bRadialCourse) Swap(Cell,Void);
     if (!CombineSolids(Cell,Void,FMeshBoolean::EBooleanOp::Intersect)) return false;
     FMeshConnectedComponents Components(&Cell);
     Components.FindConnectedTriangles();
@@ -2366,6 +2377,51 @@ bool FArchitectPaneTest::RunTest(const FString&)
             TestTrue(TEXT("1 cm sheet centred between the two frame faces"),
                 FMath::Abs(GlassDepth.Min-FrameDepth.Min-2.)<.001 && FMath::Abs(FrameDepth.Max-GlassDepth.Max-2.)<.001);
         }
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectRadialInfillTest, "Catalyst.Architect.Blocks.RadialInfill",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectRadialInfillTest::RunTest(const FString&)
+{
+    // FirstPlanet, face 4. Sector 23 crosses the source seam in both rings.
+    const FQuat Q = FQuat(-.060500626783,.095413552919,.993580481599,-.005809876363).GetNormalized();
+    const FArchitectCircleGrid Grid{FGuid::NewGuid(), FVector(-16076.6445,25029.1288,129117.5209),
+        Q.GetAxisZ(), Q.GetAxisX(), 500.7855, FIntPoint::ZeroValue, true, {}};
+    auto Fit = MakeShared<FArchitectVolumeFit>();
+    const auto Add = [&](int32 U, FVector Local)
+    {
+        auto& S = Fit->Sources.AddDefaulted_GetRef();
+        S.Parent.Cell = {4,1326,U,1226};
+        S.Piece = FGuid::NewGuid();
+        S.Strokes.Add(FArchitectCutVolume(FArchitectCut(Local,
+            FVector(-.12133316568355419,.1888990853975334,.9744718561565451),500.7855327399625)));
+    };
+    Add(896,FVector(-11.564604283615163,-486.56546054952196,92.87964538371011));
+    Add(897,FVector(-135.8656626170166,-489.51283294030253,77.97404819822307));
+    FArchitectBlockTarget Target{};
+    Target.VolumeFit = Fit;
+    double Volume = 0.;
+    for (int32 Ring : {5,6})
+    // The inner ring also reaches sector 21 at the right reveal.
+    for (int32 Sector = Ring==5 ? 21 : 22; Sector<=24; ++Sector)
+    {
+        Target.Circle = FArchitectCircleTarget{Grid,{Ring,Sector,1}};
+        const FString Label = FString::Printf(TEXT("Ring %d sector %d"),Ring,Sector);
+        FArchitectBrickMesh Part;
+        if (!TestTrue(*Label,BuildFittedCell(Part,Target))) continue;
+        const auto Mesh = WeldTriangles(Part.Indices.Num(),[&](int32 I){ return Part.Vertices[Part.Indices[I]]; });
+        TestTrue(*(Label+TEXT(" closed after writing")),Mesh.IsClosed() && Mesh.TriangleCount()>0);
+        Volume += FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Mesh).X);
+    }
+    FDynamicMesh3 Opening;
+    if (TestTrue(TEXT("Common cylindrical opening"),CylinderVoid(Target,Grid.Origin,Opening)))
+    {
+        const double Expected = FMath::Abs(TMeshQueries<FDynamicMesh3>::GetVolumeArea(Opening).X);
+        TestTrue(*FString::Printf(TEXT("Fitted volume %.5f of %.5f cm3"),Volume,Expected),
+            FMath::IsNearlyEqual(Volume,Expected,Expected*1.e-6));
     }
     return true;
 }
