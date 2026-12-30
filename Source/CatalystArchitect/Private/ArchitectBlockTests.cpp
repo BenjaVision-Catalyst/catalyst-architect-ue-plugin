@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "ArchitectBlockWorld.h"
 #include "ArchitectBuildRegion.h"
+#include "ArchitectDoor.h"
 #include "ArchitectRegions.h"
 #include "ArchitectPageStream.h"
 
@@ -11,6 +12,60 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "ProceduralMeshComponent.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectRecessTest,"Catalyst.Architect.Blocks.PocketRecess",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectRecessTest::RunTest(const FString&)
+{
+    auto* World = UWorld::CreateWorld(EWorldType::Game,false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    auto* Blocks = World->GetSubsystem<UArchitectBlockWorld>();
+    const auto Frame = FTransform::Identity;
+    for (int32 End : {0,1})
+    {
+        auto* Planet = World->SpawnActor<AActor>();
+        FArchitectCell Bottom{4,1326,901,1213};
+        auto Top = Bottom;
+        ++Top.RadiusMeters;
+        FArchitectBlockTarget Door{Bottom,{}};
+        auto Fit = MakeShared<FArchitectVolumeFit>();
+        auto& P = Fit->Pane.Emplace();
+        P.Cells = {Bottom,Top};
+        P.Axis = 0;
+        P.Depth = End ? 86 : 500;
+        P.Hinge = End;
+        P.bPocket = true;
+        Door.VolumeFit = Fit;
+        FArchitectDoor D;
+        if (!TestTrue(TEXT("Fit the existing frameless door"),D.Fit(Door))) return false;
+        auto Wall = Bottom;
+        Wall.V += End ? 1 : -1;
+        const auto HostId = FGuid::NewGuid(), DoorId = FGuid::NewGuid();
+        const auto Host = Door.AtSlot(Wall);
+        const auto AddHost = [&]{return Blocks->TrackPlacement(*Planet,Frame,Host,TEXT("SandstoneBlock"),HostId);};
+        if (!End && !TestTrue(TEXT("Wall first"),AddHost())) return false;
+        if (!TestTrue(TEXT("Door accepted"),Blocks->TrackPlacement(*Planet,Frame,Door,TEXT("GlassPocketDoor"),DoorId))) return false;
+        if (End && !TestTrue(TEXT("Late wall"),AddHost())) return false;
+        const FVector Start = D.Pivot()-D.Up*45.-D.Across*.1;
+        const auto Distance = [&](double Offset)
+        {
+            const FVector A = Start+D.Normal*Offset;
+            FHitResult Hit;
+            if (!World->LineTraceSingleByChannel(Hit,A,A-D.Across*150.,ECC_Visibility)) return -1.;
+            TestTrue(TEXT("Stone remains the cutter target"),Blocks->IdentityOf(*Planet,Hit.GetActor())==HostId);
+            return double(Hit.Distance);
+        };
+        TestTrue(TEXT("Track reaches the back of the receiving block"),Distance(0.)>D.Length()-1.);
+        for (double Side : {-1.,1.})
+            TestTrue(TEXT("Stone remains on each lip"),FMath::IsWithin(Distance(Side*1.2),0.,3.));
+        TestTrue(TEXT("Address retained"),Blocks->PieceAt(*Planet,Wall)==HostId);
+        if (!TestTrue(TEXT("Retire the fixture"),Blocks->UnloadPlacement(*Planet,Door,DoorId))) return false;
+        TestTrue(TEXT("Full stone returns"),FMath::IsWithin(Distance(0.),0.,3.));
+        if (!TestTrue(TEXT("Release wall"),Blocks->UnloadPlacement(*Planet,Host,HostId))) return false;
+    }
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectBlocksTest, "Catalyst.Architect.Blocks.StockPlacement",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

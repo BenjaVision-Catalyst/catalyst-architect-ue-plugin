@@ -1260,6 +1260,119 @@ static bool TrimBrick(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
     return true;
 }
 
+struct FArchitectPocketWall
+{
+    // A jamb can be shared by two openings. Rebuild from the unmodified
+    // host whenever a fixture leaves or the host streams back in.
+    TMap<FGuid,FArchitectCutVolume> Cuts;
+    TSharedPtr<FProcMeshSection> Original;
+    FName CellMaterial;
+};
+
+void UArchitectBlockWorld::RefitPocketWall(AActor& Planet, const FTransform& Frame,
+    const FArchitectBlockTarget& Wall)
+{
+    auto& State = Planets.FindChecked(FObjectKey(&Planet));
+    auto& Seat = *State.PocketWalls.FindChecked(Wall);
+    const auto* Host = State.Accepted.Find(Wall);
+    if (!Host) return; // The receiving chunk can arrive after the door.
+    auto& Data = *State.Stored;
+    if (!Wall.GridId().IsValid())
+    {
+        if (const auto* Cell = Data.Cells.Find(Wall.Cell))
+        {
+            if (Seat.Cuts.IsEmpty() || !ActivateCell(Planet,Frame,Wall.Cell,Cell->Material,Host->Id)) return;
+            Seat.CellMaterial = Cell->Material;
+        }
+    }
+    auto* Block = State.Slots.FindRef(Wall).Get();
+    if (!Block) return;
+    auto* Mesh = CastChecked<UProceduralMeshComponent>(Block->GetRootComponent());
+    if (!Seat.Original)
+    {
+        Seat.Original = MakeShared<FProcMeshSection>(*Mesh->GetProcMeshSection(0));
+        if (!Seat.CellMaterial.IsNone())
+        {
+            // Promote just these cells to the same exact shape path as cut
+            // blocks. Keep the actor, placement ID, order and grid unchanged.
+            Data.Remove(Wall.Cell);
+            State.Exact.Add(Wall,Block);
+            Data.AddShape(Wall,Seat.CellMaterial,*Block,State.BoundsByActor.FindChecked(FObjectKey(Block)));
+        }
+    }
+    if (Seat.Cuts.IsEmpty())
+    {
+        Mesh->SetProcMeshSection(0,*Seat.Original);
+        if (!Seat.CellMaterial.IsNone())
+        {
+            Data.RemoveShape(Wall,*Block);
+            State.Exact.Remove(Wall);
+            Data.Add(Wall.Cell,Seat.CellMaterial,Host->Id);
+        }
+        else Data.DirtyShape(Wall);
+    }
+    else
+    {
+        FArchitectBrickMesh Brick;
+        Brick.Center = Wall.Center();
+        for (const auto& V : Seat.Original->ProcVertexBuffer)
+        {
+            Brick.Vertices.Add(V.Position);
+            Brick.Normals.Add(V.Normal);
+        }
+        for (uint32 I : Seat.Original->ProcIndexBuffer) Brick.Indices.Add(I);
+        bool bChanged = false;
+        for (const auto& Pair : Seat.Cuts)
+            bChanged |= TrimBrick(Brick,Wall,Pair.Value);
+        if (bChanged) Brick.Write(*Mesh);
+        else Mesh->SetProcMeshSection(0,*Seat.Original);
+        Data.DirtyShape(Wall);
+    }
+    SynchronizeEditedFaces(Planet,Wall);
+    PreparedMesh.Reset();
+    PreparedTarget.Reset();
+}
+
+void UArchitectBlockWorld::UpdatePocket(AActor& Planet, const FTransform& Frame,
+    const FArchitectBlockTarget& Door, FGuid Id, bool bAdd)
+{
+    if (!Door.PaneUnits() || !Door.VolumeFit->Pane->bPocket) return;
+    const auto& P = *Door.VolumeFit->Pane;
+    FArchitectDoor D;
+    if (!D.Fit(Door)) return;
+    int32 Low = MAX_int32, High = MIN_int32;
+    for (const auto& C : P.Cells)
+    {
+        const int32 Column = P.Axis ? C.U : C.V;
+        Low = FMath::Min(Low,Column);
+        High = FMath::Max(High,Column);
+    }
+    auto& Walls = Planets.FindChecked(FObjectKey(&Planet)).PocketWalls;
+    for (auto C : P.Cells)
+    {
+        (P.Axis ? C.U : C.V) += (P.Hinge ? 1 : -1)*(High-Low+1);
+        const auto Wall = Door.AtSlot(C);
+        if (bAdd)
+        {
+            auto& Seat = Walls.FindOrAdd(Wall);
+            if (!Seat) Seat = MakeShared<FArchitectPocketWall>();
+            // Same 15 mm throat as the split frame. The open end of the
+            // slot exits the reveal. Leave the far face of the wall intact.
+            auto& Slot = Seat->Cuts.Add(Id);
+            const FVector Pivot = D.Pivot()-Wall.Center();
+            for (double Sign : {-1.,1.})
+            {
+                Slot.Sides.Emplace(Pivot+D.Normal*(Sign*.75),-Sign*D.Normal,0.);
+                Slot.Sides.Emplace(Pivot+D.Up*(Sign*(D.LeafHeight()*.5+.2)),-Sign*D.Up,0.);
+            }
+            Slot.Sides.Emplace(Pivot-D.Across*(D.Travel()+.2),D.Across,0.);
+        }
+        else if (!Walls.Contains(Wall) || !Walls.FindChecked(Wall)->Cuts.Remove(Id)) continue;
+        RefitPocketWall(Planet,Frame,Wall);
+        if (Walls.FindChecked(Wall)->Cuts.IsEmpty()) Walls.Remove(Wall);
+    }
+}
+
 TSharedPtr<FArchitectBrickMesh> UArchitectBlockWorld::PrepareTrim(const AActor& Planet,
     const FArchitectBlockTarget& Target, FGuid Id, const FArchitectCutVolume& LocalCut) const
 {
@@ -1270,6 +1383,9 @@ TSharedPtr<FArchitectBrickMesh> UArchitectBlockWorld::PrepareTrim(const AActor& 
     auto* Mesh = Actor ? Cast<UProceduralMeshComponent>(Actor->GetRootComponent()) : nullptr;
     const auto* Section = Mesh ? Mesh->GetProcMeshSection(0) : nullptr;
     if (!Section) return {};
+    // A permanent cutter operation must not bake the temporary recess.
+    if (const auto* Seat = State->PocketWalls.Find(Target); Seat && (*Seat)->Original)
+        Section = (*Seat)->Original.Get();
     auto Result = MakeShared<FArchitectBrickMesh>();
     Result->Center = Target.Center();
     for (const auto& Vertex : Section->ProcVertexBuffer)
@@ -1346,6 +1462,7 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
     {
         if (!State.Stored) State.Stored = MakeShared<FArchitectRegions>();
         State.Accepted.Add(Target, FPlanetBlocks::FAccepted{Id, State.NextOrder++});
+        UpdatePocket(Planet,Frame,Target,Id,true);
         return true;
     }
     if (bAttached || (Actor && Actor->ActorHasTag(TEXT("CatalystArchitectFittedBrick"))))
@@ -1370,6 +1487,8 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
         State.NumPresented = 0;
     }
     State.Accepted.Add(Target, FPlanetBlocks::FAccepted{Id, State.NextOrder++});
+    if (!State.PocketWalls.IsEmpty() && State.PocketWalls.Contains(Target))
+        RefitPocketWall(Planet,Frame,Target);
     PreparedTarget.Reset();
     PreparedMesh.Reset();
     return true;
@@ -3022,6 +3141,13 @@ void UArchitectBlockWorld::RetirePiece(AActor& Planet, const FArchitectBlockTarg
 {
     if (auto* State = Planets.Find(FObjectKey(&Planet)))
     {
+        if (const auto* Record = State->Accepted.Find(Target))
+            UpdatePocket(Planet,FTransform::Identity,Target,Record->Id,false);
+        if (auto* Seat = State->PocketWalls.Find(Target))
+        {
+            (*Seat)->Original.Reset();
+            (*Seat)->CellMaterial = NAME_None;
+        }
         State->Accepted.Remove(Target);
         if (State->Exact.Remove(Target) && State->Stored) State->Stored->RemoveShape(Target, Block);
         if (State->Stored && !Target.GridId().IsValid()) State->Stored->Remove(Target.Cell);

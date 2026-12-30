@@ -117,6 +117,7 @@ struct FArchitectRegions
     void Remove(const FArchitectCell& Cell);
     void DirtyNeighbours(const FArchitectCell& Cell);
     void AddShape(const FArchitectBlockTarget& Target, FName Material, AActor& Actor, const FBox& Bounds);
+    void DirtyShape(const FArchitectBlockTarget& Target);
     void RemoveShape(const FArchitectBlockTarget& Target, AActor& Actor);
     void Build(FBatch& Batch);
     // Copy only a page and the occupancy of its immediate face neighbours.

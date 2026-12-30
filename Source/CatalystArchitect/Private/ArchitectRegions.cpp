@@ -288,6 +288,12 @@ void FArchitectRegions::AddShape(const FArchitectBlockTarget& Target, FName Mate
     Region.bDirty = Region.bResidencyDirty = bChanged = true;
 }
 
+void FArchitectRegions::DirtyShape(const FArchitectBlockTarget& Target)
+{
+    auto& Region = Regions.FindChecked(RegionKey(Target.Center()));
+    Region.bDirty = Region.bResidencyDirty = bChanged = true;
+}
+
 void FArchitectRegions::RemoveShape(const FArchitectBlockTarget& Target, AActor& Actor)
 {
     const auto Key = RegionKey(Target.Center());
@@ -397,7 +403,10 @@ FGuid UArchitectBlockWorld::PieceAt(const AActor& Planet, const FCell& Cell) con
 {
     const auto* State = Planets.Find(FObjectKey(&Planet));
     const auto* Record = State && State->Stored ? State->Stored->Cells.Find(Cell) : nullptr;
-    return Record ? Record->Id : FGuid();
+    if (Record) return Record->Id;
+    if (State && !State->PocketWalls.IsEmpty() && State->PocketWalls.Contains({Cell,{}}))
+        if (const auto* Host = State->Accepted.Find({Cell,{}})) return Host->Id;
+    return {};
 }
 
 bool UArchitectBlockWorld::UpdateResidency(AActor& Planet, const FTransform& Frame, TConstArrayView<FVector> Observers)

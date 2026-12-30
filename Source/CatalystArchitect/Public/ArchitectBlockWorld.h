@@ -271,6 +271,8 @@ private:
         TSharedPtr<FArchitectRegions> Stored;
         struct FAccepted { FGuid Id; int32 Order; };
         TMap<FArchitectBlockTarget, FAccepted> Accepted;
+        // Derived from resident door records. Never part of a player's cut history.
+        TMap<FArchitectBlockTarget, TSharedPtr<struct FArchitectPocketWall>> PocketWalls;
         TMap<FObjectKey, FArchitectBlockTarget> ActorTargets;
         TMap<FArchitectBlockTarget, TWeakObjectPtr<AActor>> Exact;
         int32 NextOrder = 0;
@@ -291,6 +293,8 @@ private:
         int64 Spawned = 0, Reused = 0, Destroyed = 0;
     };
 
+    void UpdatePocket(AActor& Planet, const FTransform& Frame, const FArchitectBlockTarget& Door, FGuid Id, bool bAdd);
+    void RefitPocketWall(AActor& Planet, const FTransform& Frame, const FArchitectBlockTarget& Wall);
     AActor* SpawnPiece(AActor& Planet, const FTransform& PlanetFrame, const FArchitectBrickMesh& Brick,
         FName Definition, const FGuid& PieceId, bool bCollisionOnly = false) const;
     void AdmitPiece(FPlanetBlocks& State, AActor& Block, const FArchitectBlockTarget& Target,
