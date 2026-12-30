@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/StaticArray.h"
 #include "ArchitectCircleGrid.h"
 #include "ArchitectCut.h"
 #include "Subsystems/WorldSubsystem.h"
@@ -34,6 +35,8 @@ struct FArchitectPresentation
     bool bNativeHierarchy = false;
 };
 
+enum class EArchitectPlotEdge : uint8 { PositiveU, NegativeU, PositiveV, NegativeV };
+
 USTRUCT()
 struct CATALYSTARCHITECT_API FArchitectCell
 {
@@ -54,6 +57,14 @@ struct CATALYSTARCHITECT_API FArchitectCell
     FVector Center() const;
     // Whole column steps on the same radial layer, with diagonal steps allowed.
     int32 ColumnStepsTo(const FArchitectCell& Other) const;
+
+    // Canonical planet cells only. Accept any member, return the innermost low-U/V cell.
+    FArchitectCell PlotAnchor() const;
+    // Inner then outer, low/low through +U then +V in body cm. The spherical core has no corners.
+    TOptional<TStaticArray<FVector, 8>> PlotCorners() const;
+    TOptional<FArchitectCell> PlotNeighbour(EArchitectPlotEdge Edge) const;
+    TOptional<FArchitectCell> PlotBelow() const;
+    void PlotsAbove(TFunctionRef<void(const FArchitectCell&)> Visit) const;
 
     bool operator==(const FArchitectCell&) const = default;
     friend uint32 GetTypeHash(const FArchitectCell& Cell)

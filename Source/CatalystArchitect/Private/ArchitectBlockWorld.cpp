@@ -854,6 +854,106 @@ FVector FArchitectCell::Center() const
     return RadiusMeters ? Point(U + .5, V + .5, (RadiusMeters + .5) * CourseCm) : FVector::ZeroVector;
 }
 
+namespace
+{
+// Cube coordinates in half-column units, with odd coordinates at cell centres.
+FIntVector CubeCentre(const FArchitectCell& Cell, int32 Count)
+{
+    const auto Axes = FaceAxes[Cell.Face];
+    FIntVector Centre;
+    Centre[FMath::Abs(Axes.X) - 1] = FMath::Sign(Axes.X) * Count;
+    Centre[FMath::Abs(Axes.Y) - 1] = FMath::Sign(Axes.Y) * (2 * Cell.U + 1 - Count);
+    Centre[FMath::Abs(Axes.Z) - 1] = FMath::Sign(Axes.Z) * (2 * Cell.V + 1 - Count);
+    return Centre;
+}
+
+constexpr int32 PlotWidth = 8;
+// UE's core occupies radius [0,1). GT course zero starts at radius 1.
+constexpr int32 FirstPlotRadius = 1 + 4;
+}
+
+FArchitectCell FArchitectCell::PlotAnchor() const
+{
+    if (RadiusMeters < FirstPlotRadius) return {};
+    const int32 Inner = RadiusMeters - (RadiusMeters - FirstPlotRadius) % PlotWidth;
+    const int32 Span = PlotWidth * (Resolution(RadiusMeters) / Resolution(Inner));
+    return {Face, Inner, U / Span * PlotWidth, V / Span * PlotWidth};
+}
+
+TOptional<TStaticArray<FVector, 8>> FArchitectCell::PlotCorners() const
+{
+    const FArchitectCell A = PlotAnchor();
+    if (!A.RadiusMeters) return {};
+    // The inner footprint bounds the same rays on the outer shell, even
+    // when its cells have subdivided. Point uses A's inner resolution.
+    TStaticArray<FVector, 8> Corners;
+    for (int32 Layer = 0; Layer < 2; ++Layer)
+    {
+        const double RadiusCm = (A.RadiusMeters + Layer * PlotWidth) * CourseCm;
+        Corners[4 * Layer] = A.Point(A.U, A.V, RadiusCm);
+        Corners[4 * Layer + 1] = A.Point(A.U + PlotWidth, A.V, RadiusCm);
+        Corners[4 * Layer + 2] = A.Point(A.U + PlotWidth, A.V + PlotWidth, RadiusCm);
+        Corners[4 * Layer + 3] = A.Point(A.U, A.V + PlotWidth, RadiusCm);
+    }
+    return Corners;
+}
+
+TOptional<FArchitectCell> FArchitectCell::PlotBelow() const
+{
+    const FArchitectCell A = PlotAnchor();
+    if (!A.RadiusMeters) return {};
+    const int32 Below = A.RadiusMeters - 1;
+    const int32 Ratio = Resolution(A.RadiusMeters) / Resolution(Below);
+    return FArchitectCell{A.Face, Below, A.U / Ratio, A.V / Ratio}.PlotAnchor();
+}
+
+void FArchitectCell::PlotsAbove(TFunctionRef<void(const FArchitectCell&)> Visit) const
+{
+    const FArchitectCell A = PlotAnchor();
+    if (!A.RadiusMeters)
+    {
+        for (int32 Side = 0; Side < UE_ARRAY_COUNT(FaceAxes); ++Side)
+            Visit({Side, FirstPlotRadius, 0, 0});
+        return;
+    }
+    const int32 Outer = A.RadiusMeters + PlotWidth;
+    const int32 Ratio = Resolution(Outer) / Resolution(A.RadiusMeters);
+    for (int32 Row = 0; Row < Ratio; ++Row)
+        for (int32 Column = 0; Column < Ratio; ++Column)
+            Visit({A.Face, Outer, A.U * Ratio + Column * PlotWidth, A.V * Ratio + Row * PlotWidth});
+}
+
+TOptional<FArchitectCell> FArchitectCell::PlotNeighbour(EArchitectPlotEdge Edge) const
+{
+    FArchitectCell A = PlotAnchor();
+    if (!A.RadiusMeters) return {};
+    const auto Axes = FaceAxes[A.Face];
+    int32 Across;
+    switch (Edge)
+    {
+        case EArchitectPlotEdge::PositiveU: A.U += PlotWidth; Across = Axes.Y; break;
+        case EArchitectPlotEdge::NegativeU: A.U -= PlotWidth; Across = -Axes.Y; break;
+        case EArchitectPlotEdge::PositiveV: A.V += PlotWidth; Across = Axes.Z; break;
+        case EArchitectPlotEdge::NegativeV: A.V -= PlotWidth; Across = -Axes.Z; break;
+        default: return {};
+    }
+    const int32 N = Resolution(A.RadiusMeters);
+    if (FMath::Min(A.U, A.V) >= 0 && FMath::Max(A.U, A.V) < N) return A;
+
+    // Fold the first cell beyond the seam onto the next face. Its position
+    // along the shared axis stays fixed, even where the edge order reverses.
+    FIntVector Point = CubeCentre(A, N);
+    Point[FMath::Abs(Axes.X) - 1] = FMath::Sign(Axes.X) * (N - 1);
+    A.Face = 2 * (FMath::Abs(Across) - 1) + (Across < 0);
+    const auto Index = [&](int32 Axis)
+    {
+        return (FMath::Sign(Axis) * Point[FMath::Abs(Axis) - 1] + N) / (2 * PlotWidth) * PlotWidth;
+    };
+    A.U = Index(FaceAxes[A.Face].Y);
+    A.V = Index(FaceAxes[A.Face].Z);
+    return A;
+}
+
 int32 FArchitectCell::ColumnStepsTo(const FArchitectCell& Other) const
 {
     check(RadiusMeters > 0 && RadiusMeters == Other.RadiusMeters);
@@ -863,19 +963,8 @@ int32 FArchitectCell::ColumnStepsTo(const FArchitectCell& Other) const
     }
 
     const int32 Count = Resolution(RadiusMeters);
-    // Cube coordinates in half-column units. A cell centre is one half-unit
-    // from a face edge when its column is adjacent to that edge.
-    const auto CubeCentre = [Count](const FArchitectCell& Cell)
-    {
-        const auto Axes = FaceAxes[Cell.Face];
-        FIntVector Centre;
-        Centre[FMath::Abs(Axes.X) - 1] = FMath::Sign(Axes.X) * Count;
-        Centre[FMath::Abs(Axes.Y) - 1] = FMath::Sign(Axes.Y) * (2 * Cell.U + 1 - Count);
-        Centre[FMath::Abs(Axes.Z) - 1] = FMath::Sign(Axes.Z) * (2 * Cell.V + 1 - Count);
-        return Centre;
-    };
-    const FIntVector A = CubeCentre(*this);
-    const FIntVector B = CubeCentre(Other);
+    const FIntVector A = CubeCentre(*this, Count);
+    const FIntVector B = CubeCentre(Other, Count);
     const int32 AxisA = Face / 2;
     const int32 AxisB = Other.Face / 2;
     if (AxisA != AxisB)
