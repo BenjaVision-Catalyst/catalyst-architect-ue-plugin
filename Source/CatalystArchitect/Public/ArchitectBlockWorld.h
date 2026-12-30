@@ -146,7 +146,10 @@ struct CATALYSTARCHITECT_API FArchitectFixtureSection
     bool ContainsSlot(const FArchitectBlockTarget& Wall, FArchitectCell Slot) const;
 };
 
-struct CATALYSTARCHITECT_API FArchitectPane : FArchitectFixtureSection {};
+struct CATALYSTARCHITECT_API FArchitectPane : FArchitectFixtureSection
+{
+    FName FrameMaterial;
+};
 
 struct FArchitectVolumeFit
 {
@@ -178,6 +181,8 @@ class CATALYSTARCHITECT_API UArchitectBlockWorld final : public UWorldSubsystem
 
 public:
     static bool IsBlockDefinition(FName Definition);
+    // Physics face indices span every section of a single placed piece.
+    static const struct FProcMeshSection* CollisionSurface(UProceduralMeshComponent& Mesh, struct FProcMeshSection& Scratch);
     /** Game-defined inventory stock. An optional centred 1 m mesh renders rectangular cells. */
     static void RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath UnitMesh = {},
         bool bTranslucent = false, bool bPane = false);

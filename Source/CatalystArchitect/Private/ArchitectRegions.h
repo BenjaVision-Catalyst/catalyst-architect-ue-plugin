@@ -24,6 +24,7 @@ struct FArchitectRegions
         TOptional<FVector> SphereOrigin;
         TArray<int32> MiddleIndices, DistantIndices;
         TSharedPtr<const FProcMeshSection> Snapshot;
+        int32 SectionIndex = 0;
     };
     struct FSection
     {

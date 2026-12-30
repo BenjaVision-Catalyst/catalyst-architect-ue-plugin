@@ -258,7 +258,7 @@ bool FArchitectRegions::CaptureGlassBorder(const TArray<FIntVector>& Children, F
         {
             if (!UArchitectBlockWorld::IsTranslucentSurface(Shape.Material) || !Search.Intersect(Shape.Bounds)) continue;
             auto* Native = Shape.Native.Get();
-            const auto* Mesh = Shape.Snapshot ? Shape.Snapshot.Get() : Native ? Native->GetProcMeshSection(0) : nullptr;
+            const auto* Mesh = Shape.Snapshot ? Shape.Snapshot.Get() : Native ? Native->GetProcMeshSection(Shape.SectionIndex) : nullptr;
             if (!Mesh) { bReady = false; continue; }
             auto& S = Out.Shapes.AddDefaulted_GetRef();
             S.Center = Shape.Center;
@@ -274,7 +274,13 @@ void FArchitectRegions::AddShape(const FArchitectBlockTarget& Target, FName Mate
     const FVector Center = Target.Center();
     auto& Region = Regions.FindOrAdd(RegionKey(Center));
     FShape Shape{CastChecked<UProceduralMeshComponent>(Actor.GetRootComponent()), Material, Bounds, Center, {}, {}, {}, {}};
-    if (Target.CellGrid && Target.CellGrid->bSphere) Shape.SphereOrigin = Target.CellGrid->Point(FVector::ZeroVector);
+    if (Target.PaneUnits() && !Target.VolumeFit->Pane->FrameMaterial.IsNone())
+    {
+        auto& Frame = Region.Shapes.Add_GetRef(Shape);
+        Frame.Material = Target.VolumeFit->Pane->FrameMaterial;
+        Frame.SectionIndex = 1;
+    }
+    if (!Target.PaneUnits() && Target.CellGrid && Target.CellGrid->bSphere) Shape.SphereOrigin = Target.CellGrid->Point(FVector::ZeroVector);
     Region.Shapes.Add(MoveTemp(Shape));
     if (UArchitectBlockWorld::IsTranslucentSurface(Material)) DirtyGlassNeighbours(Bounds);
     Region.Bounds += Bounds;
@@ -569,7 +575,7 @@ bool FArchitectRegions::Snapshot(const TArray<FIntVector>& Children, EDetail Det
         for (const auto& Shape : Source.Shapes)
         {
             auto* Native = Shape.Native.Get();
-            const auto* Section = Native ? Native->GetProcMeshSection(0) : nullptr;
+            const auto* Section = Native ? Native->GetProcMeshSection(Shape.SectionIndex) : nullptr;
             if (!Section) return false;
             auto& S = Copy.Shapes.AddDefaulted_GetRef();
             S.Material = Shape.Material;
@@ -853,7 +859,7 @@ void FArchitectRegions::Build(FBatch& Region)
             {
                 auto* Native = Shape.Native.Get();
                 if (!Native) continue;
-                Geometry = Native->GetProcMeshSection(0);
+                Geometry = Native->GetProcMeshSection(Shape.SectionIndex);
             }
             const auto& Mesh = *Geometry;
             if (UArchitectBlockWorld::IsTranslucentSurface(Shape.Material))

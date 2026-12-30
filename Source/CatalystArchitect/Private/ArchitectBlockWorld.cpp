@@ -11,6 +11,7 @@
 #include "Materials/MaterialInterface.h"
 #include "MeshQueries.h"
 #include "Operations/MeshBoolean.h"
+#include "Operations/InsetMeshRegion.h"
 #include "Operations/MeshPlaneCut.h"
 #include "Generators/SphereGenerator.h"
 #include "Generators/MinimalBoxMeshGenerator.h"
@@ -45,6 +46,8 @@ struct FArchitectBrickMesh
     bool bFitted = false;
     // Curved faces precede the flat walls in a freshly generated sphere cell.
     int32 SkinTriangles = 0;
+    int32 GlassCorners = 0;
+    FName FrameMaterial;
 
     void Triangle(FVector A, FVector B, FVector C, const FVector& UAxis, const FVector& VAxis,
         const TOptional<FVector>& TextureOrigin = {}, const FVector* SphereOrigin = nullptr)
@@ -75,7 +78,24 @@ struct FArchitectBrickMesh
 
     void Write(UProceduralMeshComponent& Mesh) const
     {
-        Mesh.CreateMeshSection(0, Vertices, Indices, Normals, UV, TArray<FColor>(), Tangents, true);
+        if (FrameMaterial.IsNone())
+        {
+            Mesh.CreateMeshSection(0, Vertices, Indices, Normals, UV, TArray<FColor>(), Tangents, true);
+            return;
+        }
+        // Fitted solids have independent corners. Keep section buffers compact
+        // and retain the glass-first triangle order used by physics.
+        for (int32 I=0; I<2; ++I)
+        {
+            const int32 Start = I ? GlassCorners : 0;
+            const int32 Count = I ? Vertices.Num()-Start : GlassCorners;
+            TArray<int32> Local;
+            Local.Reserve(Count);
+            for (int32 K=0; K<Count; ++K) Local.Add(K);
+            Mesh.CreateMeshSection(I, TArray<FVector>(Vertices.GetData()+Start,Count), Local,
+                TArray<FVector>(Normals.GetData()+Start,Count), TArray<FVector2D>(UV.GetData()+Start,Count),
+                TArray<FColor>(), TArray<FProcMeshTangent>(Tangents.GetData()+Start,Count), true);
+        }
     }
 };
 
@@ -1449,6 +1469,67 @@ static bool ShellSection(FDynamicMesh3& Mesh, const FArchitectBlockTarget& Slot,
     return Mesh.TriangleCount() && Mesh.IsClosed();
 }
 
+// Inset only the two exposed skins of the final, joined opening. Interior
+// cell edges have already been removed. The bevel and glass share vertices
+// and form one closed collision surface even on a curved wall.
+static bool FrameWindow(FArchitectBrickMesh& Brick, FDynamicMesh3& Solid,
+    const FArchitectBlockTarget& Wall, const FArchitectPane& Pane, double Thickness)
+{
+    const FTransform Frame = Wall.CellGrid ? Wall.CellGrid->BodyFromGrid : FTransform::Identity;
+    const auto NormalAt = [&](FVector Local)
+    {
+        const FVector Point = Local+Brick.Center;
+        if (Pane.Axis!=2)
+            return Frame.TransformVectorNoScale(Pane.Boundary(false).GetNormal());
+        if (!Wall.Circle) return (Point-Frame.GetLocation()).GetSafeNormal();
+        const auto& G = Wall.Circle->Grid;
+        return FVector::VectorPlaneProject(Point-G.Origin,G.Axis).GetSafeNormal();
+    };
+    FInsetMeshRegion Inset(&Solid);
+    Inset.InsetDistance = 5.;
+    TSet<int32> Glass;
+    for (int32 Id : Solid.TriangleIndicesItr())
+    {
+        if (FMath::Abs(Solid.GetTriNormal(Id).Dot(NormalAt(Solid.GetTriCentroid(Id)))) < .95) continue;
+        Glass.Add(Id);
+        Inset.Triangles.Add(Id);
+    }
+    if (!Glass.Num() || !Inset.Apply() || Inset.InsetRegions.Num()!=2 || !Solid.IsClosed()) return false;
+    for (const auto& Region : Inset.InsetRegions)
+    {
+        const int32 First = Region.InitialTriangles[0];
+        const double Sign = FMath::Sign(Solid.GetTriNormal(First).Dot(NormalAt(Solid.GetTriCentroid(First))));
+        TSet<int32> Skin;
+        for (int32 Id : Region.InitialTriangles)
+        {
+            const auto Tri = Solid.GetTriangle(Id);
+            for (int32 K=0; K<3; ++K) Skin.Add(Tri[K]);
+        }
+        for (int32 V : Skin)
+        {
+            const FVector Point = Solid.GetVertex(V);
+            Solid.SetVertex(V,Point-NormalAt(Point)*(Sign*.5*(Thickness-1.)));
+        }
+    }
+    for (bool bGlass : {true,false})
+    {
+        for (int32 Id : Solid.TriangleIndicesItr())
+        {
+            if (Glass.Contains(Id)!=bGlass) continue;
+            const auto T = Solid.GetTriangle(Id);
+            const FVector A = Solid.GetVertex(T.A), B = Solid.GetVertex(T.B), C = Solid.GetVertex(T.C);
+            const FVector N = -BrickNormal(A,B,C);
+            if (N.IsZero()) return false;
+            const FVector Axis = FMath::Abs(N.Z)>.7 ? FVector::ForwardVector : FVector::UpVector;
+            const FVector U = Axis.Cross(N).GetSafeNormal();
+            Brick.Triangle(A+Brick.Center,B+Brick.Center,C+Brick.Center,U,N.Cross(U),Brick.Center);
+        }
+        if (bGlass) Brick.GlassCorners = Brick.Vertices.Num();
+    }
+    Brick.FrameMaterial = Pane.FrameMaterial;
+    return Brick.GlassCorners>0 && Brick.GlassCorners<Brick.Vertices.Num();
+}
+
 static bool BuildPane(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& Target, const FArchitectPane& Pane)
 {
     if (Pane.Cells.IsEmpty() || Pane.Cells.Num()>FArchitectPane::MaxCells || Pane.Axis<0 || Pane.Axis>2
@@ -1462,7 +1543,7 @@ static bool BuildPane(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
         if (!Pane.ContainsSlot(Wall,C) || Cells.Contains(C)) return false;
         Cells.Add(C);
     }
-    constexpr double Thickness = 1.;
+    const double Thickness = Pane.FrameMaterial.IsNone() ? 1. : 5.;
     FDynamicMesh3 Opening;
     if (Pane.Axis!=2 && Sources.IsEmpty())
     {
@@ -1511,7 +1592,8 @@ static bool BuildPane(FArchitectBrickMesh& Brick, const FArchitectBlockTarget& T
     FMeshConnectedComponents Components(&Opening);
     Components.FindConnectedTriangles();
     if (Components.Num()!=1) return false;
-    WriteCut(Brick,Opening,nullptr);
+    if (Pane.FrameMaterial.IsNone()) WriteCut(Brick,Opening,nullptr);
+    else if (!FrameWindow(Brick,Opening,Wall,Pane,Thickness)) return false;
     Brick.bFitted = true;
     return true;
 }
@@ -1737,6 +1819,15 @@ bool FArchitectFixtureTest::RunTest(const FString&)
             TestTrue(TEXT("Watertight"),WeldTriangles(Mesh.Indices.Num(),[&](int32 J)
                 { return Mesh.Vertices[Mesh.Indices[J]]; }).IsClosed());
             TestEqual(TEXT("Bill wall slots"), Target.PaneUnits(),Kind==3 ? 1 : 2);
+            Pane.FrameMaterial = TEXT("GraniteBlock");
+            FArchitectBrickMesh Window;
+            if (TestTrue(*(Label+TEXT(" framed")),BuildFittedCell(Window,Target)))
+            {
+                TestTrue(TEXT("Two finishes"),Window.GlassCorners>0 && Window.GlassCorners<Window.Indices.Num());
+                TestTrue(TEXT("Closed window"),WeldTriangles(Window.Indices.Num(),[&](int32 J)
+                    { return Window.Vertices[Window.Indices[J]]; }).IsClosed());
+            }
+            Pane.FrameMaterial = NAME_None;
         }
     }
     return true;
@@ -1837,6 +1928,10 @@ bool FArchitectGlazingFitTest::RunTest(const FString&)
         Pane.Depth = Depth;
         FArchitectBrickMesh Sheet;
         TestTrue(TEXT("Thin circular pane fits saved opening"),BuildFittedCell(Sheet,Target));
+        Pane.FrameMaterial = TEXT("MarbleBlock");
+        FArchitectBrickMesh Window;
+        TestTrue(TEXT("Frame follows circular perimeter"),BuildFittedCell(Window,Target));
+        Pane.FrameMaterial = NAME_None;
     }
     // Measured from the original wall minus the surviving sandstone, in cm³.
     TestTrue(*FString::Printf(TEXT("Glazing volume %.6f"),Volume),FMath::Abs(Volume-2378218.04057)<.1);
@@ -1909,10 +2004,26 @@ static bool SameFit(const TSharedPtr<const FArchitectVolumeFit>& A, const TShare
     if (A==B) return true;
     if (!A || !B || A->Sources.Num()!=B->Sources.Num() || A->Pane.IsSet()!=B->Pane.IsSet()) return false;
     if (A->Pane && (A->Pane->Axis!=B->Pane->Axis || A->Pane->Depth!=B->Pane->Depth
-        || A->Pane->Cells!=B->Pane->Cells)) return false;
+        || A->Pane->FrameMaterial!=B->Pane->FrameMaterial || A->Pane->Cells!=B->Pane->Cells)) return false;
     for (int32 I=0; I<A->Sources.Num(); ++I)
         if (A->Sources[I].Piece!=B->Sources[I].Piece || A->Sources[I].Reference()!=B->Sources[I].Reference()) return false;
     return true;
+}
+
+const FProcMeshSection* UArchitectBlockWorld::CollisionSurface(UProceduralMeshComponent& Mesh, FProcMeshSection& Scratch)
+{
+    if (Mesh.GetNumSections()<=1) return Mesh.GetProcMeshSection(0);
+    Scratch.Reset();
+    for (int32 I=0; I<Mesh.GetNumSections(); ++I)
+    {
+        const auto* Section = Mesh.GetProcMeshSection(I);
+        if (!Section || !Section->bEnableCollision) continue;
+        const uint32 Base = Scratch.ProcVertexBuffer.Num();
+        Scratch.ProcVertexBuffer.Append(Section->ProcVertexBuffer);
+        for (uint32 Index : Section->ProcIndexBuffer) Scratch.ProcIndexBuffer.Add(Base+Index);
+        Scratch.SectionLocalBox += Section->SectionLocalBox;
+    }
+    return &Scratch;
 }
 
 bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& PlanetFrame,
@@ -2039,8 +2150,9 @@ bool UArchitectBlockWorld::Prepare(const AActor& Planet, const FTransform& Plane
         }
         const bool bOrdinary = !Operand.Address.GridId().IsValid() && State->Stored
             && State->Stored->Cells.Contains(Operand.Address.Cell);
+        FProcMeshSection Combined;
         const auto* Section = Other && !bOrdinary
-            ? CastChecked<UProceduralMeshComponent>(Other->GetRootComponent())->GetProcMeshSection(0) : nullptr;
+            ? CollisionSurface(*CastChecked<UProceduralMeshComponent>(Other->GetRootComponent()),Combined) : nullptr;
         FArchitectBrickMesh Native;
         Native.Center = Operand.Address.Center();
         if (!Section) BuildCell(Native, Operand.Address.Cell, nullptr);
@@ -2241,6 +2353,8 @@ bool UArchitectBlockWorld::Reserve(AActor& Planet, const FTransform& PlanetFrame
         Piece->Address = FArchitectAddress::FromTarget(Target);
         if (Brick.bFitted)
         {
+            Piece->GlassCorners = Brick.GlassCorners;
+            Piece->FrameMaterial = Brick.FrameMaterial;
             Piece->CutVertices.Reserve(Brick.Vertices.Num());
             Piece->CutNormals.Reserve(Brick.Vertices.Num());
             Piece->CutUV.Reserve(Brick.Vertices.Num());
@@ -2309,6 +2423,12 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     Mesh->RegisterComponent();
     Brick.Write(*Mesh);
     Mesh->SetMaterial(0, Material);
+    if (!Brick.FrameMaterial.IsNone())
+    {
+        auto* FrameFinish = SurfaceMaterial(Brick.FrameMaterial);
+        if (!FrameFinish) { Block->Destroy(); return nullptr; }
+        Mesh->SetMaterial(1, FrameFinish);
+    }
     if (!bCollisionOnly && !Brick.bFitted && GetWorld()->GetNetMode() != NM_DedicatedServer)
     {
         FTransform UnitTransform;
@@ -2439,6 +2559,13 @@ AActor* UArchitectBlockWorld::ReceivePiece(AActor& Planet, const FTransform& Pla
     if (!Piece.CutVertices.IsEmpty())
     {
         const int32 Count = Piece.CutVertices.Num();
+        if (!Piece.FrameMaterial.IsNone())
+        {
+            if (Piece.GlassCorners<=0 || Piece.GlassCorners>=Count || Piece.GlassCorners%3
+                || !IsBlockDefinition(Piece.FrameMaterial) || IsTranslucentSurface(Piece.FrameMaterial)) return nullptr;
+            Brick.GlassCorners = Piece.GlassCorners;
+            Brick.FrameMaterial = Piece.FrameMaterial;
+        }
         if (Count % 3 != 0 || Piece.CutUV.Num() != Count || Piece.CutNormals.Num() != Count)
         {
             return nullptr;
@@ -2621,113 +2748,119 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
         {
             continue;
         }
-        const FProcMeshSection& Section = *Native->GetProcMeshSection(0);
-        const FTransform& NativeTransform = Native->GetComponentTransform();
-        FVector Pivot;
-        bool bInChart = ProjectPosition(NativeTransform.GetLocation(), Pivot);
-        const int32 Count = Section.ProcVertexBuffer.Num();
-        Positions.Reset(Count);
-        for (int32 Vertex = 0; bInChart && Vertex < Count; ++Vertex)
-        {
-            FVector Point;
-            bInChart = ProjectPosition(NativeTransform.TransformPosition(Section.ProcVertexBuffer[Vertex].Position), Point);
-            if (bInChart)
-            {
-                Positions.Add(Point - Pivot);
-            }
-        }
-
         auto* Visual = Block.Visual.Get();
-        if (auto* Unit = Block.Unit.Get())
+        for (int32 Slot=0; Slot<Native->GetNumSections(); ++Slot)
         {
-            FTransform Projected;
-            if (!bInChart || FitUnit(Positions, Projected))
+            const FProcMeshSection& Section = *Native->GetProcMeshSection(Slot);
+            const FTransform& NativeTransform = Native->GetComponentTransform();
+            FVector Pivot;
+            bool bInChart = ProjectPosition(NativeTransform.GetLocation(), Pivot);
+            const int32 Count = Section.ProcVertexBuffer.Num();
+            Positions.Reset(Count);
+            for (int32 Vertex = 0; bInChart && Vertex < Count; ++Vertex)
             {
+                FVector Point;
+                bInChart = ProjectPosition(NativeTransform.TransformPosition(Section.ProcVertexBuffer[Vertex].Position), Point);
                 if (bInChart)
                 {
-                    Projected.AddToTranslation(Pivot);
-                    Unit->SetWorldTransform(Projected);
+                    Positions.Add(Point - Pivot);
                 }
-                else Unit->SetRelativeTransform(Block.NativeUnit);
-                if (Visual) Visual->SetVisibility(false);
-                Unit->SetVisibility(true);
-                Native->SetVisibility(false);
-                continue;
             }
-            Unit->SetVisibility(false);
-        }
-        if (!bInChart)
-        {
-            if (Visual)
+
+            if (auto* Unit = Block.Unit.Get())
             {
-                Visual->SetVisibility(false);
+                FTransform Projected;
+                if (!bInChart || FitUnit(Positions, Projected))
+                {
+                    if (bInChart)
+                    {
+                        Projected.AddToTranslation(Pivot);
+                        Unit->SetWorldTransform(Projected);
+                    }
+                    else Unit->SetRelativeTransform(Block.NativeUnit);
+                    if (Visual) Visual->SetVisibility(false);
+                    Unit->SetVisibility(true);
+                    Native->SetVisibility(false);
+                    break;
+                }
+                Unit->SetVisibility(false);
             }
-            Native->SetVisibility(true);
-            continue;
-        }
-
-        if (!Visual)
-        {
-            auto* Owner = Native->GetOwner();
-            Visual = NewObject<UProceduralMeshComponent>(Owner, TEXT("ArchitectPresentedMesh"), RF_Transient);
-            Visual->SetupAttachment(Native);
-            Visual->SetAbsolute(true, true, true);
-            Visual->SetCollisionProfileName(TEXT("NoCollision"));
-            Visual->SetCanEverAffectNavigation(false);
-            Visual->bAllowCullDistanceVolume = false;
-            Visual->bNeverDistanceCull = true;
-            Visual->SetMaterial(0, Native->GetMaterial(0));
-            FProcMeshSection RenderSection = Section;
-            RenderSection.bEnableCollision = false;
-            Visual->SetProcMeshSection(0, RenderSection);
-            Visual->RegisterComponent();
-            Block.Visual = Visual;
-        }
-
-        Normals.SetNumUninitialized(Count);
-        Tangents.SetNumUninitialized(Count);
-        // Architect meshes use separate face vertices. Rebuild their tangent basis
-        // after projection while keeping the source indices, UVs and materials.
-        for (int32 Triangle = 0; Triangle < Section.ProcIndexBuffer.Num(); Triangle += 3)
-        {
-            const int32 A = Section.ProcIndexBuffer[Triangle];
-            const int32 B = Section.ProcIndexBuffer[Triangle + 1];
-            const int32 C = Section.ProcIndexBuffer[Triangle + 2];
-            const FVector Normal = BrickNormal(Positions[A], Positions[B], Positions[C]);
-            const auto& Source = Section.ProcVertexBuffer[A];
-            if (Source.Normal != Section.ProcVertexBuffer[B].Normal || Source.Normal != Section.ProcVertexBuffer[C].Normal)
+            if (!bInChart)
             {
-                // Map the curved tangent plane through the same planet chart as
-                // the vertices. A triangle cross product would flatten it again.
+                if (Visual)
+                {
+                    Visual->SetVisibility(false);
+                }
+                Native->SetVisibility(true);
+                break;
+            }
+
+            if (!Visual)
+            {
+                auto* Owner = Native->GetOwner();
+                Visual = NewObject<UProceduralMeshComponent>(Owner, TEXT("ArchitectPresentedMesh"), RF_Transient);
+                Visual->SetupAttachment(Native);
+                Visual->SetAbsolute(true, true, true);
+                Visual->SetCollisionProfileName(TEXT("NoCollision"));
+                Visual->SetCanEverAffectNavigation(false);
+                Visual->bAllowCullDistanceVolume = false;
+                Visual->bNeverDistanceCull = true;
+                Visual->RegisterComponent();
+                Block.Visual = Visual;
+            }
+            if (Visual->GetNumSections()<=Slot)
+            {
+                Visual->SetMaterial(Slot, Native->GetMaterial(Slot));
+                FProcMeshSection RenderSection = Section;
+                RenderSection.bEnableCollision = false;
+                Visual->SetProcMeshSection(Slot, RenderSection);
+            }
+
+            Normals.SetNumUninitialized(Count);
+            Tangents.SetNumUninitialized(Count);
+            // Architect meshes use separate face vertices. Rebuild their tangent basis
+            // after projection while keeping the source indices, UVs and materials.
+            for (int32 Triangle = 0; Triangle < Section.ProcIndexBuffer.Num(); Triangle += 3)
+            {
+                const int32 A = Section.ProcIndexBuffer[Triangle];
+                const int32 B = Section.ProcIndexBuffer[Triangle + 1];
+                const int32 C = Section.ProcIndexBuffer[Triangle + 2];
+                const FVector Normal = BrickNormal(Positions[A], Positions[B], Positions[C]);
+                const auto& Source = Section.ProcVertexBuffer[A];
+                if (Source.Normal != Section.ProcVertexBuffer[B].Normal || Source.Normal != Section.ProcVertexBuffer[C].Normal)
+                {
+                    // Map the curved tangent plane through the same planet chart as
+                    // the vertices. A triangle cross product would flatten it again.
+                    for (int32 Vertex : {A, B, C})
+                    {
+                        const auto& V = Section.ProcVertexBuffer[Vertex];
+                        const FVector At = NativeTransform.TransformPosition(V.Position);
+                        const FVector X = NativeTransform.TransformVectorNoScale(V.Tangent.TangentX);
+                        const FVector Y = NativeTransform.TransformVectorNoScale(V.Normal ^ V.Tangent.TangentX);
+                        FVector PX, PY;
+                        const FVector T = ProjectPosition(At + X, PX) ? PX - Pivot - Positions[Vertex] : X;
+                        const FVector Bitangent = ProjectPosition(At + Y, PY) ? PY - Pivot - Positions[Vertex] : Y;
+                        Normals[Vertex] = (T ^ Bitangent).GetSafeNormal();
+                        Tangents[Vertex] = FProcMeshTangent(T.GetSafeNormal(), V.Tangent.bFlipTangentY);
+                    }
+                    continue;
+                }
+                const FVector NativeTangent = NativeTransform.TransformVectorNoScale(Source.Tangent.TangentX);
+                FVector TangentPoint;
+                const FVector Tangent = ProjectPosition(NativeTransform.TransformPosition(Source.Position) + NativeTangent, TangentPoint)
+                    ? TangentPoint - Pivot - Positions[A] : NativeTangent;
+                const FProcMeshTangent Basis(FVector::VectorPlaneProject(Tangent, Normal).GetSafeNormal(), Source.Tangent.bFlipTangentY);
                 for (int32 Vertex : {A, B, C})
                 {
-                    const auto& V = Section.ProcVertexBuffer[Vertex];
-                    const FVector At = NativeTransform.TransformPosition(V.Position);
-                    const FVector X = NativeTransform.TransformVectorNoScale(V.Tangent.TangentX);
-                    const FVector Y = NativeTransform.TransformVectorNoScale(V.Normal ^ V.Tangent.TangentX);
-                    FVector PX, PY;
-                    const FVector T = ProjectPosition(At + X, PX) ? PX - Pivot - Positions[Vertex] : X;
-                    const FVector Bitangent = ProjectPosition(At + Y, PY) ? PY - Pivot - Positions[Vertex] : Y;
-                    Normals[Vertex] = (T ^ Bitangent).GetSafeNormal();
-                    Tangents[Vertex] = FProcMeshTangent(T.GetSafeNormal(), V.Tangent.bFlipTangentY);
+                    Normals[Vertex] = Normal;
+                    Tangents[Vertex] = Basis;
                 }
-                continue;
             }
-            const FVector NativeTangent = NativeTransform.TransformVectorNoScale(Source.Tangent.TangentX);
-            FVector TangentPoint;
-            const FVector Tangent = ProjectPosition(NativeTransform.TransformPosition(Source.Position) + NativeTangent, TangentPoint)
-                ? TangentPoint - Pivot - Positions[A] : NativeTangent;
-            const FProcMeshTangent Basis(FVector::VectorPlaneProject(Tangent, Normal).GetSafeNormal(), Source.Tangent.bFlipTangentY);
-            for (int32 Vertex : {A, B, C})
-            {
-                Normals[Vertex] = Normal;
-                Tangents[Vertex] = Basis;
-            }
+            Visual->SetWorldLocation(Pivot);
+            Visual->UpdateMeshSection(Slot, Positions, Normals, {}, {}, Tangents);
+            Visual->SetVisibility(true);
+            Native->SetVisibility(false);
         }
-        Visual->SetWorldLocation(Pivot);
-        Visual->UpdateMeshSection(0, Positions, Normals, {}, {}, Tangents);
-        Visual->SetVisibility(true);
-        Native->SetVisibility(false);
     }
     State->NumPresented = State->Placed.Num();
 }

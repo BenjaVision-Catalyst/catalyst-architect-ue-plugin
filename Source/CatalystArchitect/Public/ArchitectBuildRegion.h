@@ -40,6 +40,10 @@ struct FArchitectPiece : public FFastArraySerializerItem
     TArray<FVector3f> CutNormals;
     UPROPERTY()
     TArray<FVector2f> CutUV;
+    UPROPERTY()
+    int32 GlassCorners = 0;
+    UPROPERTY()
+    FName FrameMaterial;
 };
 
 class AArchitectBuildRegion;
