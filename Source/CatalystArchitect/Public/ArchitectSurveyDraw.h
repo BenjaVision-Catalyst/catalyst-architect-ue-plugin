@@ -40,7 +40,7 @@ CATALYSTARCHITECT_API void Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitect
 CATALYSTARCHITECT_API void SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveySetGuide& Guide,
     TFunctionRef<FVector(const FVector&)> Project, const FColors& Colors, double Now, bool bCursorAligned,
     const FVector* MountPoint = nullptr, const FArchitectSurveyProjection* Tool = nullptr);
-CATALYSTARCHITECT_API AActor* UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haze);
+CATALYSTARCHITECT_API AActor* UpdateHaze(UWorld& World, AActor* Actor, FHaze& Guides, FHaze& Plots);
 
 CATALYSTARCHITECT_API void PlaneSymbol(UCanvas& Canvas, FVector2D Centre, double Scale, FLinearColor Color);
 CATALYSTARCHITECT_API void Reticle(UCanvas& Canvas, FVector2D Centre, const FArchitectSurveySession& Survey,

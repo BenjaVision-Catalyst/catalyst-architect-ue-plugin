@@ -4,6 +4,7 @@
 #include "ArchitectSurveyDraw.h"
 #include "CanvasItem.h"
 #include "GlobalRenderResources.h"
+#include "Materials/MaterialInterface.h"
 
 #include "Engine/HitResult.h"
 #include "Misc/AutomationTest.h"
@@ -66,7 +67,11 @@ bool FArchitectSurveyPlots::RunTest(const FString&)
     ArchitectSurveyDraw::Plot(Faces, A, [&](const FVector& P){return Eye+FVector(P.X,0,0);},
         FLinearColor::Blue, Eye, [](const FVector&,const FVector&){}, [](const auto&){return true;});
     TestTrue(TEXT("Exposed faces use the same falloff"), !Faces.Colors.IsEmpty()
-        && FMath::IsNearlyEqual(Faces.Colors[0].A,.09f*ArchitectSurveyDraw::PlotFade(Eye,Faces.Vertices[0])));
+        && FMath::IsNearlyEqual(Faces.Colors[0].A,.15f*ArchitectSurveyDraw::PlotFade(Eye,Faces.Vertices[0])));
+    const auto* Boundary = LoadObject<UMaterialInterface>(nullptr, TEXT("/CatalystArchitect/Survey/MI_PlotBoundary.MI_PlotBoundary"));
+    TestTrue(TEXT("Unlit translucent plot boundary visible from both sides"), Boundary
+        && Boundary->GetBlendMode()==BLEND_Translucent && Boundary->IsTwoSided()
+        && Boundary->GetShadingModels().IsUnlit());
     return true;
 }
 

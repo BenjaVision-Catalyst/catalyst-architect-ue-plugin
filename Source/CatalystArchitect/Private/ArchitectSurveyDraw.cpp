@@ -301,9 +301,9 @@ void ArchitectSurveyDraw::SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitec
     Guide(Canvas, Haze, Survey.Guide, Project, Color, FMath::Lerp(.12f, .22f, Pulse), 1., MountPoint, Tool);
 }
 
-AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haze)
+AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Guides, FHaze& Plots)
 {
-    if (Haze.Vertices.IsEmpty())
+    if (Guides.Vertices.IsEmpty() && Plots.Vertices.IsEmpty())
     {
         if (Actor && !Actor->IsHidden())
         {
@@ -317,7 +317,8 @@ AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haz
     {
         static const TCHAR* HazeMaterial = TEXT("/CatalystArchitect/Survey/M_SurveyHaze.M_SurveyHaze");
         auto* Material = LoadObject<UMaterialInterface>(nullptr, HazeMaterial);
-        if (!ensureMsgf(Material, TEXT("Catalyst Architect survey haze material is missing")))
+        auto* Boundary = LoadObject<UMaterialInterface>(nullptr, TEXT("/CatalystArchitect/Survey/MI_PlotBoundary.MI_PlotBoundary"));
+        if (!ensureMsgf(Material && Boundary, TEXT("Catalyst Architect survey material is missing")))
         {
             return nullptr;
         }
@@ -337,25 +338,33 @@ AActor* ArchitectSurveyDraw::UpdateHaze(UWorld& World, AActor* Actor, FHaze& Haz
         Mesh->SetReceivesDecals(false);
         Mesh->SetHiddenInSceneCapture(true);
         Mesh->SetMaterial(0, Material);
+        Mesh->SetMaterial(1, Boundary);
         Mesh->RegisterComponent();
     }
 
-    const FVector Origin = Haze.Vertices[0];
-    for (FVector& Vertex : Haze.Vertices)
-    {
-        Vertex -= Origin;
-    }
+    const FVector Origin = Guides.Vertices.IsEmpty() ? Plots.Vertices[0] : Guides.Vertices[0];
     Mesh->SetWorldLocation(Origin);
-    const auto* Section = Mesh->GetProcMeshSection(0);
-    if (Section && Section->ProcVertexBuffer.Num() == Haze.Vertices.Num()
-        && Algo::Compare(Section->ProcIndexBuffer, Haze.Indices))
+    const auto UpdateSection = [&](int32 Index, FHaze& Haze)
     {
-        Mesh->UpdateMeshSection_LinearColor(0, Haze.Vertices, {}, {}, Haze.Colors, {}, false);
-    }
-    else
-    {
-        Mesh->CreateMeshSection_LinearColor(0, Haze.Vertices, Haze.Indices, {}, {}, Haze.Colors, {}, false, false);
-    }
+        const auto* Section = Mesh->GetProcMeshSection(Index);
+        if (Haze.Vertices.IsEmpty())
+        {
+            if (Section && !Section->ProcVertexBuffer.IsEmpty()) Mesh->ClearMeshSection(Index);
+            return;
+        }
+        for (FVector& Vertex : Haze.Vertices) Vertex -= Origin;
+        if (Section && Section->ProcVertexBuffer.Num() == Haze.Vertices.Num()
+            && Algo::Compare(Section->ProcIndexBuffer, Haze.Indices))
+        {
+            Mesh->UpdateMeshSection_LinearColor(Index, Haze.Vertices, {}, {}, Haze.Colors, {}, false);
+        }
+        else
+        {
+            Mesh->CreateMeshSection_LinearColor(Index, Haze.Vertices, Haze.Indices, {}, {}, Haze.Colors, {}, false, false);
+        }
+    };
+    UpdateSection(0, Guides);
+    UpdateSection(1, Plots);
     if (Actor->IsHidden())
     {
         Actor->SetActorHiddenInGame(false);
@@ -549,7 +558,7 @@ void ArchitectSurveyDraw::Plot(FHaze& Haze, const FArchitectCell& Cell,
                 {
                     const FVector Body = A.Point(A.U + X*8./N, A.V + Y*8./N, Radius);
                     const FVector Point = Project(Body);
-                    const int32 I = AddHazeVertex(Haze, Point, Color.CopyWithNewOpacity(.09f * PlotFade(Eye, Point)));
+                    const int32 I = AddHazeVertex(Haze, Point, Color.CopyWithNewOpacity(.15f * PlotFade(Eye, Point)));
                     if (X && Y && (Side == 0 ? Base :
                         Top[((Y-1)*Across/N)*Across + (X-1)*Across/N]))
                         Quad(I-W-1,I-W,I,I-1);
