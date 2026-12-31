@@ -502,7 +502,7 @@ void ArchitectSurveyDraw::Plot(FHaze& Haze, const FArchitectCell& Cell,
     TFunctionRef<bool(const FArchitectCell&)> Exposed)
 {
     const FArchitectCell Anchor = Cell.PlotAnchor();
-    const FLinearColor Tint = Color.CopyWithNewOpacity(.035f);
+    const FLinearColor Tint = Color.CopyWithNewOpacity(.09f);
     // Sample the footprint on its own shell. Its outer descendants share these rays.
     const auto Shell = [&](const FArchitectCell& A, bool Core)
     {
