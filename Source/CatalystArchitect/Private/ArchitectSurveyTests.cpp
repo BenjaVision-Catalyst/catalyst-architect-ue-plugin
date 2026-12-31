@@ -2,6 +2,8 @@
 
 #include "ArchitectSurvey.h"
 #include "ArchitectSurveyDraw.h"
+#include "CanvasItem.h"
+#include "GlobalRenderResources.h"
 
 #include "Engine/HitResult.h"
 #include "Misc/AutomationTest.h"
@@ -26,7 +28,7 @@ bool FArchitectSurveyPlots::RunTest(const FString&)
     {
         ArchitectSurveyDraw::FHaze Haze;
         int32 Edges = 0;
-        ArchitectSurveyDraw::Plot(Haze, A, [](const FVector& P){return P;}, FLinearColor::Blue,
+        ArchitectSurveyDraw::Plot(Haze, A, [](const FVector& P){return P;}, FLinearColor::Blue, FVector::ZeroVector,
             [&](const FVector&,const FVector&){++Edges;}, [](const FArchitectCell&){return true;});
         TestTrue(TEXT("Outlined surface"), Edges>0 && !Haze.Vertices.IsEmpty() && Haze.Vertices.Num()==Haze.Colors.Num());
         for (const FVector& P : Haze.Vertices)
@@ -36,7 +38,7 @@ bool FArchitectSurveyPlots::RunTest(const FString&)
     const auto Surface = [&](FArchitectCell Cell, TFunctionRef<bool(const FArchitectCell&)> Exposed)
     {
         ArchitectSurveyDraw::FHaze Haze;
-        ArchitectSurveyDraw::Plot(Haze, Cell, [](const FVector& P){ return P; }, FLinearColor::Blue,
+        ArchitectSurveyDraw::Plot(Haze, Cell, [](const FVector& P){ return P; }, FLinearColor::Blue, FVector::ZeroVector,
             [](const FVector&, const FVector&){}, Exposed);
         return Haze.Indices.Num()/6;
     };
@@ -48,6 +50,23 @@ bool FArchitectSurveyPlots::RunTest(const FString&)
         return B.RadiusMeters==1373 && B.U==0 && B.V==0;
     }), 4);
     TestEqual(TEXT("One exposed core patch"), Surface({}, [](const auto& B){return B.Face==4;}), 256);
+    const FVector Eye(2500.,120.,80.);
+    const float Near = ArchitectSurveyDraw::PlotFade(Eye, Eye);
+    const float Mid = ArchitectSurveyDraw::PlotFade(Eye, Eye+FVector(0.,4000.,0.));
+    const float Far = ArchitectSurveyDraw::PlotFade(Eye, Eye+FVector(8000.,0.,0.));
+    TestTrue(TEXT("Plot distance fade"), Near==1.f && Mid==.5f && Far>0.f && Far<Mid);
+    FCanvasTriangleItem Lines(FVector2D::ZeroVector, FVector2D::ZeroVector, FVector2D::ZeroVector, GWhiteTexture);
+    Lines.TriangleList.Reset();
+    ArchitectSurveyDraw::PlotEdge(Lines, {0,0,1}, {10,0,1},
+        FLinearColor::Blue.CopyWithNewOpacity(Near), FLinearColor::Blue.CopyWithNewOpacity(Far));
+    TestTrue(TEXT("One pixel with interpolated alpha"), Lines.TriangleList.Num()==2
+        && Lines.TriangleList[0].V0_Color.A==Near && Lines.TriangleList[1].V1_Color.A==Far
+        && (Lines.TriangleList[0].V1_Pos-Lines.TriangleList[0].V2_Pos).Size()==1.);
+    ArchitectSurveyDraw::FHaze Faces;
+    ArchitectSurveyDraw::Plot(Faces, A, [&](const FVector& P){return Eye+FVector(P.X,0,0);},
+        FLinearColor::Blue, Eye, [](const FVector&,const FVector&){}, [](const auto&){return true;});
+    TestTrue(TEXT("Exposed faces use the same falloff"), !Faces.Colors.IsEmpty()
+        && FMath::IsNearlyEqual(Faces.Colors[0].A,.09f*ArchitectSurveyDraw::PlotFade(Eye,Faces.Vertices[0])));
     return true;
 }
 

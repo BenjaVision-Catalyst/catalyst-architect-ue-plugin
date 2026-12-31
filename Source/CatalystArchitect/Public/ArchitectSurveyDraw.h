@@ -3,6 +3,7 @@
 #include "ArchitectSurvey.h"
 
 class UCanvas;
+class FCanvasTriangleItem;
 class AActor;
 class UWorld;
 
@@ -25,9 +26,13 @@ struct FColors
 CATALYSTARCHITECT_API const FArchitectSurveySetGuide* PickGuide(const FArchitectSurveySession& Survey,
     TFunctionRef<FVector(const FVector&)> ToScreen, FVector2D Reticle, double RadiusPixels);
 
+/** Opacity multiplier in rendered world space, shared by plot faces and lines. */
+CATALYSTARCHITECT_API float PlotFade(const FVector& Eye, const FVector& Point);
+CATALYSTARCHITECT_API void PlotEdge(FCanvasTriangleItem& Lines, const FVector& A, const FVector& B,
+    FLinearColor Start, FLinearColor End);
 /** Tint only patches whose adjacent anchor is outside the area. */
 CATALYSTARCHITECT_API void Plot(FHaze& Haze, const FArchitectCell& Cell,
-    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color,
+    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color, const FVector& Eye,
     TFunctionRef<void(const FVector&, const FVector&)> Outline,
     TFunctionRef<bool(const FArchitectCell&)> Exposed);
 CATALYSTARCHITECT_API void Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Guide,

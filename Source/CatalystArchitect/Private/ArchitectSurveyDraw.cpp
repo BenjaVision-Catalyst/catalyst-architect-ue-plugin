@@ -62,7 +62,8 @@ bool IsVisibleSegment(const FVector& A, const FVector& B)
     return A.Z > 0. && B.Z > 0.;
 }
 
-void AddTraceSegment(TArray<FCanvasUVTri>& Triangles, const FVector& A, const FVector& B, FLinearColor Color)
+void AddTraceSegment(TArray<FCanvasUVTri>& Triangles, const FVector& A, const FVector& B,
+    FLinearColor StartColor, FLinearColor EndColor)
 {
     const FVector2D Start(A);
     const FVector2D End(B);
@@ -77,12 +78,14 @@ void AddTraceSegment(TArray<FCanvasUVTri>& Triangles, const FVector& A, const FV
     First.V0_Pos = Start - Offset;
     First.V1_Pos = End - Offset;
     First.V2_Pos = End + Offset;
-    First.V0_Color = First.V1_Color = First.V2_Color = Color;
+    First.V0_Color = StartColor;
+    First.V1_Color = First.V2_Color = EndColor;
     auto& Second = Triangles.AddDefaulted_GetRef();
     Second.V0_Pos = Start - Offset;
     Second.V1_Pos = End + Offset;
     Second.V2_Pos = Start + Offset;
-    Second.V0_Color = Second.V1_Color = Second.V2_Color = Color;
+    Second.V0_Color = Second.V2_Color = StartColor;
+    Second.V1_Color = EndColor;
 }
 
 // A placed line measures a finite span on the plane. Carry its existing
@@ -183,7 +186,7 @@ void GuideStroke(UCanvas& Canvas, ArchitectSurveyDraw::FHaze& Haze, const FArchi
                 AddTriangle(Haze, PreviousRow + Band - 1, Row + Band - 1, Row + Band);
                 AddTriangle(Haze, PreviousRow + Band - 1, Row + Band, PreviousRow + Band);
             }
-            AddTraceSegment(Trace.TriangleList, PreviousScreen, Screen, Color);
+            AddTraceSegment(Trace.TriangleList, PreviousScreen, Screen, Color, Color);
         }
         if (Emitter != INDEX_NONE)
         {
@@ -496,13 +499,24 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
     DrawEllipseArc(Canvas, SphereIcon, FVector2D(4., 10.5) * Scale, 0., UE_DOUBLE_PI * 2., Sphere, .8f * Scale);
 }
 
+float ArchitectSurveyDraw::PlotFade(const FVector& Eye, const FVector& Point)
+{
+    constexpr double HalfOpacityCm = 4000.;
+    return 1. / (1. + FVector::DistSquared(Eye, Point) / FMath::Square(HalfOpacityCm));
+}
+
+void ArchitectSurveyDraw::PlotEdge(FCanvasTriangleItem& Lines, const FVector& A, const FVector& B,
+    FLinearColor Start, FLinearColor End)
+{
+    AddTraceSegment(Lines.TriangleList, A, B, Start, End);
+}
+
 void ArchitectSurveyDraw::Plot(FHaze& Haze, const FArchitectCell& Cell,
-    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color,
+    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color, const FVector& Eye,
     TFunctionRef<void(const FVector&, const FVector&)> Outline,
     TFunctionRef<bool(const FArchitectCell&)> Exposed)
 {
     const FArchitectCell Anchor = Cell.PlotAnchor();
-    const FLinearColor Tint = Color.CopyWithNewOpacity(.09f);
     // Sample the footprint on its own shell. Its outer descendants share these rays.
     const auto Shell = [&](const FArchitectCell& A, bool Core)
     {
@@ -534,7 +548,8 @@ void ArchitectSurveyDraw::Plot(FHaze& Haze, const FArchitectCell& Cell,
                 for (int32 X=0; X<=N; ++X)
                 {
                     const FVector Body = A.Point(A.U + X*8./N, A.V + Y*8./N, Radius);
-                    const int32 I = AddHazeVertex(Haze, Project(Body), Tint);
+                    const FVector Point = Project(Body);
+                    const int32 I = AddHazeVertex(Haze, Point, Color.CopyWithNewOpacity(.09f * PlotFade(Eye, Point)));
                     if (X && Y && (Side == 0 ? Base :
                         Top[((Y-1)*Across/N)*Across + (X-1)*Across/N]))
                         Quad(I-W-1,I-W,I,I-1);
