@@ -6,6 +6,36 @@
 #include "Engine/HitResult.h"
 #include "Misc/AutomationTest.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyPlots, "Catalyst.Architect.Survey.PlotActions",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FArchitectSurveyPlots::RunTest(const FString&)
+{
+    FArchitectSurveySession Survey;
+    Survey.SetAiming(true, {4, 1366, 8, 8});
+    Survey.SelectShape({1.,0.});
+    Survey.SelectShape({.7,-.7});
+    TestTrue(TEXT("Add replaces circle controls"), Survey.PlotAction()==EArchitectPlotAction::Add && !Survey.HasDiameterControl());
+    Survey.SelectShape({0.,0.});
+    TestTrue(TEXT("Neutral retains action"), Survey.PlotAction()==EArchitectPlotAction::Add);
+    Survey.SelectShape({-.7,-.7});
+    TestTrue(TEXT("Remove"), Survey.PlotAction()==EArchitectPlotAction::Remove);
+    Survey.SelectShape({1.,0.});
+    TestTrue(TEXT("Return to circle"), Survey.PlotAction()==EArchitectPlotAction::None && Survey.HasDiameterControl());
+    for (const FArchitectCell A : {FArchitectCell{}, FArchitectCell{4,1366,10,10}})
+    {
+        ArchitectSurveyDraw::FHaze Haze;
+        int32 Edges = 0;
+        ArchitectSurveyDraw::Plot(Haze, A, [](const FVector& P){return P;}, FLinearColor::Blue,
+            [&](const FVector&,const FVector&){++Edges;});
+        TestTrue(TEXT("Outlined surface"), Edges>0 && !Haze.Vertices.IsEmpty() && Haze.Vertices.Num()==Haze.Colors.Num());
+        for (const FVector& P : Haze.Vertices)
+            if (!FMath::IsNearlyEqual(P.Size(), A.RadiusMeters ? 136500. : 500., .01)
+                && !(A.RadiusMeters && FMath::IsNearlyEqual(P.Size(),137300.,.01))) AddError(TEXT("Plot radius"));
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyTest, "Catalyst.Architect.Survey.PlaneAndCircle",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FArchitectSurveyEditTest, "Catalyst.Architect.Survey.ToggleAndClear",

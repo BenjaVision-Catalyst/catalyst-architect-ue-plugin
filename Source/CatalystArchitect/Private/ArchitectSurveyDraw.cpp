@@ -384,6 +384,12 @@ void ArchitectSurveyDraw::Reticle(UCanvas& Canvas, FVector2D Centre, const FArch
         Line(Rim - AlongEdge * 4.5, Rim + AlongEdge * 4.5, 2.8f);
         Line(Direction * (ReticleRadius - 4.), Rim, 2.8f);
     }
+    if (Survey.PlotAction() != EArchitectPlotAction::None)
+    {
+        Line({-6.,0.}, {6.,0.}, 1.5f);
+        if (Survey.PlotAction() == EArchitectPlotAction::Add) Line({0.,-6.}, {0.,6.}, 1.5f);
+        return;
+    }
     if (Survey.HasDiameterControl())
     {
         constexpr double MeasureRadius = 10.5;
@@ -445,20 +451,33 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
         return;
     }
     const double Scale = SurveyScale(Canvas);
-    const bool bCircle = Survey.GetShape() == EArchitectSurveyShape::Circle;
-    const bool bSphere = Survey.GetShape() == EArchitectSurveyShape::Sphere;
+    const auto Action = Survey.PlotAction();
+    const bool bGuide = Action == EArchitectPlotAction::None;
+    const bool bCircle = bGuide && Survey.GetShape() == EArchitectSurveyShape::Circle;
+    const bool bSphere = bGuide && Survey.GetShape() == EArchitectSurveyShape::Sphere;
     const FLinearColor Dim(.38f, .46f, .48f);
-    const FLinearColor Plane = Survey.GetShape() == EArchitectSurveyShape::SinglePlane ? Laser : Dim;
+    const FLinearColor Plane = bGuide && Survey.GetShape() == EArchitectSurveyShape::SinglePlane ? Laser : Dim;
     const FLinearColor Sphere = bSphere ? Laser : Dim;
-    DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * .60, UE_DOUBLE_PI * .80, Plane);
-    DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * -.40, UE_DOUBLE_PI * .80, bCircle ? Laser : Dim);
-    DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * -.58, UE_DOUBLE_PI * .16, Sphere);
+    DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * .85, UE_DOUBLE_PI * .39, Plane);
+    DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * -.24, UE_DOUBLE_PI * .39, bCircle ? Laser : Dim);
+    DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * -.74, UE_DOUBLE_PI * .48, Sphere);
 
     const FVector2D PlaneIcon = Reticle + FVector2D(-60. * Scale, 0.);
     const auto IconLine = [&](FVector2D Centre, FVector2D A, FVector2D B, float Weight, FLinearColor Color)
     {
         Canvas.K2_DrawLine(Centre + A * Scale, Centre + B * Scale, Weight * Scale, Color);
     };
+    for (const bool Add : {false, true})
+    {
+        const auto Ink = Action == (Add ? EArchitectPlotAction::Add : EArchitectPlotAction::Remove) ? Laser : Dim;
+        DrawArc(Canvas, Reticle, RadialRadius * Scale, UE_DOUBLE_PI * (Add ? .17 : .51), UE_DOUBLE_PI * .32, Ink);
+        const FVector2D C = Reticle + FVector2D(Add ? 31. : -31., 51.) * Scale;
+        const FVector2D Hex[] = {{0,-11},{10,-6},{10,5},{0,11},{-10,5},{-10,-6}};
+        for (int32 I=0; I<6; ++I) IconLine(C, Hex[I], Hex[(I+1)%6], 1.f, Ink);
+        for (int32 I : {1,3,5}) IconLine(C, Hex[I], {0,-1}, 1.f, Ink);
+        IconLine(C, {9,-10}, {17,-10}, 2.f, Ink);
+        if (Add) IconLine(C, {13,-14}, {13,-6}, 2.f, Ink);
+    }
     PlaneSymbol(Canvas, PlaneIcon, Scale, Plane);
 
     const FVector2D CylinderIcon = Reticle + FVector2D(60. * Scale, 0.);
@@ -475,4 +494,53 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
     DrawArc(Canvas, SphereIcon, 10.5 * Scale, 0., UE_DOUBLE_PI * 2., Sphere, 1.f * Scale);
     DrawEllipseArc(Canvas, SphereIcon, FVector2D(10.5, 3.4) * Scale, 0., UE_DOUBLE_PI * 2., Sphere, 1.f * Scale);
     DrawEllipseArc(Canvas, SphereIcon, FVector2D(4., 10.5) * Scale, 0., UE_DOUBLE_PI * 2., Sphere, .8f * Scale);
+}
+
+void ArchitectSurveyDraw::Plot(FHaze& Haze, const FArchitectCell& Cell,
+    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color,
+    TFunctionRef<void(const FVector&, const FVector&)> Outline)
+{
+    const FArchitectCell Anchor = Cell.PlotAnchor();
+    const FLinearColor Tint = Color.CopyWithNewOpacity(.105f);
+    // Sample the footprint on its own shell. Its outer descendants share these rays.
+    const auto Shell = [&](const FArchitectCell& A, bool Core)
+    {
+        const auto Corners = A.PlotCorners();
+        if (!Corners) return;
+        const int32 N = A.RadiusMeters < 32 ? 16 : 4;
+        const int32 W = N + 1;
+        const int32 First = Haze.Vertices.Num();
+        const auto Quad = [&](int32 P, int32 Q, int32 R, int32 S)
+        {
+            AddTriangle(Haze, P,Q,R);
+            AddTriangle(Haze, P,R,S);
+        };
+        const auto Edge = [&](int32 P, int32 Q)
+        {
+            Outline(Haze.Vertices[P], Haze.Vertices[Q]);
+        };
+        for (int32 Side=0; Side<(Core ? 1 : 2); ++Side)
+        {
+            const double Radius = (*Corners)[Side*4].Size();
+            for (int32 Y=0; Y<=N; ++Y)
+                for (int32 X=0; X<=N; ++X)
+                {
+                    const FVector Body = A.Point(A.U + X*8./N, A.V + Y*8./N, Radius);
+                    const int32 I = AddHazeVertex(Haze, Project(Body), Tint);
+                    if (X && Y) Quad(I-W-1,I-W,I,I-1);
+                    if (X && (Y==0 || Y==N)) Edge(I-1,I);
+                    if (Y && (X==0 || X==N)) Edge(I-W,I);
+                }
+        }
+        if (Core) return;
+        const int32 D = W*W;
+        for (int32 Start : {First, First+N, First+N*W, First+D-1}) Edge(Start, Start+D);
+        for (int32 K=0; K<N; ++K)
+        {
+            for (int32 P : {First+K, First+N*W+K}) Quad(P,P+1,P+D+1,P+D);
+            for (int32 P : {First+K*W, First+N+K*W}) Quad(P,P+W,P+D+W,P+D);
+        }
+    };
+    if (Anchor.RadiusMeters) Shell(Anchor, false);
+    else Anchor.PlotsAbove([&](const FArchitectCell& A){ Shell(A, true); });
 }

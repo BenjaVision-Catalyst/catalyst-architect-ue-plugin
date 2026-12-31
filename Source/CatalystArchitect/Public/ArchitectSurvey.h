@@ -5,6 +5,9 @@
 
 struct FHitResult;
 
+// Plot actions are never serialized as guide shapes.
+enum class EArchitectPlotAction : uint8 { None, Add, Remove };
+
 UENUM()
 enum class EArchitectSurveyShape : uint8
 {
@@ -181,7 +184,8 @@ public:
     bool IsAiming() const { return AimAnchor.IsSet(); }
     bool IsRotating() const { return bRotating; }
     EArchitectSurveyShape GetShape() const { return Shape; }
-    bool HasDiameterControl() const { return Shape != EArchitectSurveyShape::SinglePlane; }
+    EArchitectPlotAction PlotAction() const { return Action; }
+    bool HasDiameterControl() const { return Action == EArchitectPlotAction::None && Shape != EArchitectSurveyShape::SinglePlane; }
     EArchitectSurveyMeasure GetCircleMeasure() const { return CircleMeasure; }
     const FGuid& GetSelectedGuideId() const { return SelectedGuideId; }
     const TOptional<FArchitectSurveyGuide>& GetPreview() const { return Preview; }
@@ -193,6 +197,7 @@ public:
 private:
     bool RemoveGuide(const FGuid& Id);
     FArchitectSurveySetGuide* FindGuide(const FGuid& Id);
+    EArchitectPlotAction Action = EArchitectPlotAction::None;
     void SetPreview(TOptional<FArchitectSurveyGuide> Guide);
 
     EArchitectSurveyShape Shape = EArchitectSurveyShape::SinglePlane;

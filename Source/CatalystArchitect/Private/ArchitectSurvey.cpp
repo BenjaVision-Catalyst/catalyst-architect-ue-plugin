@@ -208,17 +208,25 @@ void FArchitectSurveySession::SelectShape(FVector2D Stick)
     {
         return;
     }
+    if (Stick.SizeSquared() < StickDeadZone * StickDeadZone) return;
     auto Choice = Shape;
-    if (FMath::Abs(Stick.X) >= StickDeadZone && FMath::Abs(Stick.X) >= FMath::Abs(Stick.Y))
+    auto Next = EArchitectPlotAction::None;
+    const double X = FMath::Abs(Stick.X);
+    if (Stick.Y < -X * .55)
     {
-        Choice = Stick.X < 0. ? EArchitectSurveyShape::SinglePlane : EArchitectSurveyShape::Circle;
+        Next = Stick.X < 0. ? EArchitectPlotAction::Remove : EArchitectPlotAction::Add;
     }
-    else if (Stick.Y >= StickDeadZone)
+    else if (Stick.Y > X)
     {
         Choice = EArchitectSurveyShape::Sphere;
     }
-    if (Choice != Shape)
+    else
     {
+        Choice = Stick.X < 0. ? EArchitectSurveyShape::SinglePlane : EArchitectSurveyShape::Circle;
+    }
+    if (Choice != Shape || Action != Next)
+    {
+        Action = Next;
         StopRotation();
         ClearSelection();
         Shape = Choice;

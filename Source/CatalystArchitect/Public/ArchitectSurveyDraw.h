@@ -26,6 +26,9 @@ CATALYSTARCHITECT_API const FArchitectSurveySetGuide* PickGuide(const FArchitect
     TFunctionRef<FVector(const FVector&)> ToScreen, FVector2D Reticle, double RadiusPixels);
 
 /** Project converts a body-fixed point to rendered world space. */
+CATALYSTARCHITECT_API void Plot(FHaze& Haze, const FArchitectCell& Cell,
+    TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color,
+    TFunctionRef<void(const FVector&, const FVector&)> Outline);
 CATALYSTARCHITECT_API void Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Guide,
     TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color);
 CATALYSTARCHITECT_API void SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveySetGuide& Guide,
