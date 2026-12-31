@@ -498,10 +498,11 @@ void ArchitectSurveyDraw::Radial(UCanvas& Canvas, FVector2D Reticle, const FArch
 
 void ArchitectSurveyDraw::Plot(FHaze& Haze, const FArchitectCell& Cell,
     TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color,
-    TFunctionRef<void(const FVector&, const FVector&)> Outline)
+    TFunctionRef<void(const FVector&, const FVector&)> Outline,
+    TFunctionRef<bool(const FArchitectCell&)> Exposed)
 {
     const FArchitectCell Anchor = Cell.PlotAnchor();
-    const FLinearColor Tint = Color.CopyWithNewOpacity(.105f);
+    const FLinearColor Tint = Color.CopyWithNewOpacity(.035f);
     // Sample the footprint on its own shell. Its outer descendants share these rays.
     const auto Shell = [&](const FArchitectCell& A, bool Core)
     {
@@ -510,6 +511,13 @@ void ArchitectSurveyDraw::Plot(FHaze& Haze, const FArchitectCell& Cell,
         const int32 N = A.RadiusMeters < 32 ? 16 : 4;
         const int32 W = N + 1;
         const int32 First = Haze.Vertices.Num();
+        const int32 FirstIndex = Haze.Indices.Num();
+        // PlotsAbove visits children in row order. A coarse upper face can
+        // be partly covered at a resolution change. Each core patch faces A.
+        TArray<bool, TInlineAllocator<16>> Top;
+        if (!Core) A.PlotsAbove([&](const FArchitectCell& Above){ Top.Add(Exposed(Above)); });
+        const int32 Across = FMath::RoundToInt(FMath::Sqrt(double(Top.Num())));
+        const bool Base = Core ? Exposed(A) : Exposed(A.PlotBelow().GetValue());
         const auto Quad = [&](int32 P, int32 Q, int32 R, int32 S)
         {
             AddTriangle(Haze, P,Q,R);
@@ -527,18 +535,35 @@ void ArchitectSurveyDraw::Plot(FHaze& Haze, const FArchitectCell& Cell,
                 {
                     const FVector Body = A.Point(A.U + X*8./N, A.V + Y*8./N, Radius);
                     const int32 I = AddHazeVertex(Haze, Project(Body), Tint);
-                    if (X && Y) Quad(I-W-1,I-W,I,I-1);
+                    if (X && Y && (Side == 0 ? Base :
+                        Top[((Y-1)*Across/N)*Across + (X-1)*Across/N]))
+                        Quad(I-W-1,I-W,I,I-1);
                     if (X && (Y==0 || Y==N)) Edge(I-1,I);
                     if (Y && (X==0 || X==N)) Edge(I-W,I);
                 }
         }
-        if (Core) return;
-        const int32 D = W*W;
-        for (int32 Start : {First, First+N, First+N*W, First+D-1}) Edge(Start, Start+D);
-        for (int32 K=0; K<N; ++K)
+        if (!Core)
         {
-            for (int32 P : {First+K, First+N*W+K}) Quad(P,P+1,P+D+1,P+D);
-            for (int32 P : {First+K*W, First+N+K*W}) Quad(P,P+W,P+D+W,P+D);
+            const int32 D = W*W;
+            for (int32 Start : {First, First+N, First+N*W, First+D-1}) Edge(Start, Start+D);
+            const auto Wall = [&](EArchitectPlotEdge Side, int32 Start, int32 Step)
+            {
+                if (!Exposed(A.PlotNeighbour(Side).GetValue())) return;
+                for (int32 K=0; K<N; ++K)
+                {
+                    const int32 P = Start + K*Step;
+                    Quad(P,P+Step,P+D+Step,P+D);
+                }
+            };
+            Wall(EArchitectPlotEdge::NegativeV, First, 1);
+            Wall(EArchitectPlotEdge::PositiveV, First+N*W, 1);
+            Wall(EArchitectPlotEdge::NegativeU, First, W);
+            Wall(EArchitectPlotEdge::PositiveU, First+N, W);
+        }
+        if (FirstIndex == Haze.Indices.Num())
+        {
+            Haze.Vertices.SetNum(First, EAllowShrinking::No);
+            Haze.Colors.SetNum(First, EAllowShrinking::No);
         }
     };
     if (Anchor.RadiusMeters) Shell(Anchor, false);

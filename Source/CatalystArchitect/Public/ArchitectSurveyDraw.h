@@ -25,10 +25,11 @@ struct FColors
 CATALYSTARCHITECT_API const FArchitectSurveySetGuide* PickGuide(const FArchitectSurveySession& Survey,
     TFunctionRef<FVector(const FVector&)> ToScreen, FVector2D Reticle, double RadiusPixels);
 
-/** Project converts a body-fixed point to rendered world space. */
+/** Tint only patches whose adjacent anchor is outside the area. */
 CATALYSTARCHITECT_API void Plot(FHaze& Haze, const FArchitectCell& Cell,
     TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color,
-    TFunctionRef<void(const FVector&, const FVector&)> Outline);
+    TFunctionRef<void(const FVector&, const FVector&)> Outline,
+    TFunctionRef<bool(const FArchitectCell&)> Exposed);
 CATALYSTARCHITECT_API void Cursor(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveyGuide& Guide,
     TFunctionRef<FVector(const FVector&)> Project, FLinearColor Color);
 CATALYSTARCHITECT_API void SetGuide(UCanvas& Canvas, FHaze& Haze, const FArchitectSurveySetGuide& Guide,

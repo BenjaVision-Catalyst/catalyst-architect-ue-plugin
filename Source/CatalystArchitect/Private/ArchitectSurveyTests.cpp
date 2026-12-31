@@ -27,12 +27,27 @@ bool FArchitectSurveyPlots::RunTest(const FString&)
         ArchitectSurveyDraw::FHaze Haze;
         int32 Edges = 0;
         ArchitectSurveyDraw::Plot(Haze, A, [](const FVector& P){return P;}, FLinearColor::Blue,
-            [&](const FVector&,const FVector&){++Edges;});
+            [&](const FVector&,const FVector&){++Edges;}, [](const FArchitectCell&){return true;});
         TestTrue(TEXT("Outlined surface"), Edges>0 && !Haze.Vertices.IsEmpty() && Haze.Vertices.Num()==Haze.Colors.Num());
         for (const FVector& P : Haze.Vertices)
             if (!FMath::IsNearlyEqual(P.Size(), A.RadiusMeters ? 136500. : 500., .01)
                 && !(A.RadiusMeters && FMath::IsNearlyEqual(P.Size(),137300.,.01))) AddError(TEXT("Plot radius"));
     }
+    const auto Surface = [&](FArchitectCell Cell, TFunctionRef<bool(const FArchitectCell&)> Exposed)
+    {
+        ArchitectSurveyDraw::FHaze Haze;
+        ArchitectSurveyDraw::Plot(Haze, Cell, [](const FVector& P){ return P; }, FLinearColor::Blue,
+            [](const FVector&, const FVector&){}, Exposed);
+        return Haze.Indices.Num()/6;
+    };
+    const FArchitectCell A{4,1365,0,0};
+    const auto Seam = A.PlotNeighbour(EArchitectPlotEdge::NegativeU).GetValue();
+    TestEqual(TEXT("No interior tint"), Surface(A, [](const auto&){return false;}), 0);
+    TestEqual(TEXT("Folded edge is one wall"), Surface(A, [&](const auto& B){return B==Seam;}), 4);
+    TestEqual(TEXT("Only one quarter exposed above"), Surface(A, [](const auto& B){
+        return B.RadiusMeters==1373 && B.U==0 && B.V==0;
+    }), 4);
+    TestEqual(TEXT("One exposed core patch"), Surface({}, [](const auto& B){return B.Face==4;}), 256);
     return true;
 }
 
