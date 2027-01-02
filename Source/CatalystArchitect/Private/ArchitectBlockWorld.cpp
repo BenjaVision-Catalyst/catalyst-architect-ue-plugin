@@ -1068,7 +1068,7 @@ UStaticMesh* UArchitectBlockWorld::UnitMesh(FName Definition)
 }
 
 // Fit the presentation only. Keep the procedural section for collision, cuts and replication.
-static bool FitUnit(TConstArrayView<FVector> Points, FTransform& Result)
+static bool FitUnit(TConstArrayView<FVector> Points, FTransform& Result, bool bAllowSkew = false)
 {
     if (Points.Num() != 36) return false;
     const FVector X = (Points[2] - Points[1]).GetSafeNormal();
@@ -1079,8 +1079,9 @@ static bool FitUnit(TConstArrayView<FVector> Points, FTransform& Result)
     for (const auto& P : Points) Box += Frame.UnrotateVector(P);
     const FVector Half = Box.GetExtent();
     if (Half.GetMin() < 1.) return false;
-    for (const auto& P : Points)
-        if (!(Frame.UnrotateVector(P)-Box.GetCenter()).GetAbs().Equals(Half, .5)) return false;
+    if (!bAllowSkew)
+        for (const auto& P : Points)
+            if (!(Frame.UnrotateVector(P)-Box.GetCenter()).GetAbs().Equals(Half, .5)) return false;
     Result = FTransform(Frame, Frame.RotateVector(Box.GetCenter()), Half / 50.);
     return true;
 }
@@ -1092,7 +1093,7 @@ static bool ShapeProduct(FArchitectBrickMesh& Brick, FName Definition)
     FArchitectProduct Product;
     if (!ProductFor(Definition,Product) || Product.Size==FVector::OneVector) return true;
     FTransform Frame;
-    if (Product.Size.GetMin()<=0. || Product.Size.GetMax()>1. || !FitUnit(Brick.Vertices,Frame)) return false;
+    if (Product.Size.GetMin()<=0. || Product.Size.GetMax()>1. || !FitUnit(Brick.Vertices,Frame,Product.bAllowSkew)) return false;
     Brick.Bounds=FBox(ForceInit);
     for (auto& Vertex : Brick.Vertices)
     {
@@ -3173,7 +3174,9 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     }
     Params.ObjectFlags = RF_Transient;
     Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    auto* Block = GetWorld()->SpawnActor<AActor>(Location, PlanetFrame.Rotator(), Params);
+    FArchitectProduct Product;
+    UClass* Type = ProductFor(Definition,Product) && Product.ActorClass ? Product.ActorClass : AActor::StaticClass();
+    auto* Block = GetWorld()->SpawnActor<AActor>(Type,Location,PlanetFrame.Rotator(),Params);
     if (!Block)
     {
         return nullptr;
@@ -3225,14 +3228,18 @@ AActor* UArchitectBlockWorld::SpawnPiece(AActor& Planet, const FTransform& Plane
     if (!bCollisionOnly && !Brick.bFitted && GetWorld()->GetNetMode() != NM_DedicatedServer)
     {
         FTransform UnitTransform;
-        if (auto* Asset = UnitMesh(Definition); Asset && FitUnit(Brick.Vertices, UnitTransform))
+        // A skew cell keeps its procedural surface. The empty unit component
+        // gives fixture attachments the same projected frame as a regular cell.
+        const bool bBox = FitUnit(Brick.Vertices, UnitTransform);
+        if (auto* Asset = UnitMesh(Definition); Asset && (bBox ||
+            (Product.bAllowSkew && FitUnit(Brick.Vertices, UnitTransform, true))))
         {
             auto* Unit = NewObject<UStaticMeshComponent>(Block, TEXT("ArchitectUnitSurface"));
             Unit->SetupAttachment(Mesh);
             Unit->SetRelativeTransform(UnitTransform);
             Unit->SetCollisionProfileName(TEXT("NoCollision"));
             Unit->SetCanEverAffectNavigation(false);
-            Unit->SetStaticMesh(Asset);
+            if (bBox) Unit->SetStaticMesh(Asset);
             Unit->SetMaterial(0, Material);
             Unit->SetVisibility(false);
             Unit->RegisterComponent();
@@ -3272,7 +3279,7 @@ void UArchitectBlockWorld::AdmitPiece(FPlanetBlocks& State, AActor& Block, const
     if (!bCollisionOnly)
     {
         auto* Unit = Block.FindComponentByClass<UStaticMeshComponent>();
-        Mesh->SetVisibility(!Unit && GetWorld()->GetNetMode() != NM_DedicatedServer);
+        Mesh->SetVisibility((!Unit || !Unit->GetStaticMesh()) && GetWorld()->GetNetMode() != NM_DedicatedServer);
         if (Unit) Unit->SetVisibility(true);
         auto& Presented = State.Placed.Add_GetRef({Mesh, nullptr, Unit, Unit ? Unit->GetRelativeTransform() : FTransform::Identity, {}});
         if (Target.PaneUnits() && Target.VolumeFit->Pane->Hinge!=INDEX_NONE)
@@ -3593,7 +3600,7 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
             if (auto* Unit = Block.Unit.Get())
             {
                 FTransform Projected;
-                if (!bInChart || FitUnit(Positions, Projected))
+                if (!bInChart || FitUnit(Positions, Projected, !Unit->GetStaticMesh()))
                 {
                     if (bInChart)
                     {
@@ -3601,10 +3608,13 @@ void UArchitectBlockWorld::PresentBlocks(const AActor& Planet, bool bChartChange
                         Unit->SetWorldTransform(Projected);
                     }
                     else Unit->SetRelativeTransform(Block.NativeUnit);
-                    if (Visual) Visual->SetVisibility(false);
-                    Unit->SetVisibility(true);
-                    Native->SetVisibility(false);
-                    break;
+                    if (Unit->GetStaticMesh())
+                    {
+                        if (Visual) Visual->SetVisibility(false);
+                        Unit->SetVisibility(true);
+                        Native->SetVisibility(false);
+                        break;
+                    }
                 }
                 Unit->SetVisibility(false);
             }
@@ -3710,7 +3720,7 @@ void UArchitectBlockWorld::RestoreNativeBlocks(const AActor& Planet)
                 Unit->SetRelativeTransform(Block.NativeUnit);
                 Unit->SetVisibility(true);
             }
-            Native->SetVisibility(!Block.Unit.IsValid());
+            Native->SetVisibility(!Block.Unit.IsValid() || !Block.Unit->GetStaticMesh());
         }
     }
     State->NumPresented = 0;

@@ -208,6 +208,9 @@ struct FArchitectProduct
 {
     FSoftObjectPath Material;
     FSoftObjectPath Unit;
+    // Optional native interaction interface on the placement itself.
+    UClass* ActorClass = nullptr;
+    bool bAllowSkew = false;
     // Fraction of a unit cell. Short fixtures rest on its lower face.
     FVector Size = FVector::OneVector;
     void (*Configure)(AActor&, FName, FGuid, const FArchitectBlockTarget&) = nullptr;
