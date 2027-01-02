@@ -404,7 +404,7 @@ FGuid UArchitectBlockWorld::PieceAt(const AActor& Planet, const FCell& Cell) con
     const auto* State = Planets.Find(FObjectKey(&Planet));
     const auto* Record = State && State->Stored ? State->Stored->Cells.Find(Cell) : nullptr;
     if (Record) return Record->Id;
-    if (State && !State->PocketWalls.IsEmpty() && State->PocketWalls.Contains({Cell,{}}))
+    if (State && (State->Slots.Contains({Cell,{}}) || State->PocketWalls.Contains({Cell,{}})))
         if (const auto* Host = State->Accepted.Find({Cell,{}})) return Host->Id;
     return {};
 }

@@ -202,6 +202,16 @@ struct FArchitectBrickMesh;
 struct FArchitectRegions;
 using FArchitectBrickEdge = TPair<FVector, FVector>;
 
+// Game-defined products retain their presentation on the actual placement.
+// Resolve is a pure lookup. Configure runs only after a confirmed admission.
+struct FArchitectProduct
+{
+    FSoftObjectPath Material;
+    FSoftObjectPath Unit;
+    void (*Configure)(AActor&, FName, FGuid, const FArchitectBlockTarget&) = nullptr;
+};
+using FArchitectProductResolver = bool (*)(FName, FArchitectProduct&);
+
 /** Native collision and presentation for accepted body-fixed construction. */
 UCLASS(Config=Game)
 class CATALYSTARCHITECT_API UArchitectBlockWorld final : public UWorldSubsystem
@@ -209,6 +219,7 @@ class CATALYSTARCHITECT_API UArchitectBlockWorld final : public UWorldSubsystem
     GENERATED_BODY()
 
 public:
+    static void SetProductResolver(FArchitectProductResolver Resolver);
     static bool IsBlockDefinition(FName Definition);
     // Physics face indices span every section of a single placed piece.
     static const struct FProcMeshSection* CollisionSurface(UProceduralMeshComponent& Mesh, struct FProcMeshSection& Scratch);
@@ -216,6 +227,7 @@ public:
     static void RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath UnitMesh = {},
         bool bTranslucent = false, bool bPane = false);
     static bool IsTranslucentSurface(FName Definition);
+    static FSoftObjectPath SurfacePath(FName Definition);
     static UMaterialInterface* SurfaceMaterial(FName Definition);
     static UStaticMesh* UnitMesh(FName Definition);
     bool IsPlacedBlock(const AActor* Actor, const AActor& Planet) const;
@@ -285,6 +297,7 @@ private:
         FBox Bounds;
         TSharedPtr<FArchitectPiece> Piece;
         FTransform PlanetFrame;
+        FName Definition;
     };
     struct FPresentedBlock
     {

@@ -163,6 +163,19 @@ struct FBlockSurface
     bool bPane;
 };
 TMap<FName,FBlockSurface> Surfaces;
+FArchitectProductResolver ResolveProduct = nullptr;
+
+bool ProductFor(FName Definition, FArchitectProduct& Out)
+{
+    return ResolveProduct && !Surfaces.Contains(Definition) && ResolveProduct(Definition, Out);
+}
+
+void ConfigureProduct(AActor& Block, FName Definition, FGuid Id, const FArchitectBlockTarget& Target)
+{
+    FArchitectProduct Product;
+    if (ProductFor(Definition, Product) && Product.Configure)
+        Product.Configure(Block, Definition, Id, Target);
+}
 
 const TCHAR* MaterialPath(FName Definition)
 {
@@ -1007,9 +1020,16 @@ TOptional<FArchitectCell> FArchitectSurveyCellGrid::AcrossFace(const FArchitectC
     return Next == From ? TOptional<FArchitectCell>() : Next;
 }
 
+void UArchitectBlockWorld::SetProductResolver(FArchitectProductResolver Resolver)
+{
+    check(IsInGameThread());
+    ResolveProduct = Resolver;
+}
+
 bool UArchitectBlockWorld::IsBlockDefinition(FName Definition)
 {
-    return Surfaces.Contains(Definition) || Definition == Sandstone || Definition == Granite;
+    FArchitectProduct Product;
+    return Surfaces.Contains(Definition) || Definition == Sandstone || Definition == Granite || ProductFor(Definition, Product);
 }
 
 void UArchitectBlockWorld::RegisterSurface(FName Definition, FSoftObjectPath Material, FSoftObjectPath Mesh, bool bTranslucent, bool bPane)
@@ -1024,8 +1044,16 @@ bool UArchitectBlockWorld::IsTranslucentSurface(FName Definition)
     return Surface && Surface->bTranslucent;
 }
 
+FSoftObjectPath UArchitectBlockWorld::SurfacePath(FName Definition)
+{
+    const auto* Entry = Surfaces.Find(Definition);
+    return Entry ? Entry->Material : FSoftObjectPath();
+}
+
 UMaterialInterface* UArchitectBlockWorld::SurfaceMaterial(FName Definition)
 {
+    FArchitectProduct Product;
+    if (ProductFor(Definition, Product)) return TSoftObjectPtr<UMaterialInterface>(Product.Material).LoadSynchronous();
     if (!IsBlockDefinition(Definition)) return nullptr;
     const auto* Entry = Surfaces.Find(Definition);
     return TSoftObjectPtr<UMaterialInterface>(Entry ? Entry->Material : FSoftObjectPath(MaterialPath(Definition))).LoadSynchronous();
@@ -1034,6 +1062,8 @@ UMaterialInterface* UArchitectBlockWorld::SurfaceMaterial(FName Definition)
 UStaticMesh* UArchitectBlockWorld::UnitMesh(FName Definition)
 {
     const auto* Entry = Surfaces.Find(Definition);
+    FArchitectProduct Product;
+    if (!Entry && ProductFor(Definition, Product)) return TSoftObjectPtr<UStaticMesh>(Product.Unit).LoadSynchronous();
     return Entry && Entry->Unit.IsValid() ? TSoftObjectPtr<UStaticMesh>(Entry->Unit).LoadSynchronous() : nullptr;
 }
 
@@ -1519,7 +1549,9 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
     auto* Actor = State.Slots.FindRef(Target).Get();
     // Refit only against the accepted prefix. Loading by distance would reverse
     // ownership when a newer planet cell intersects an older attached grid.
-    bool bNeedsFit = bAttached || Target.PaneUnits() || !LocalCuts.IsEmpty();
+    FArchitectProduct Product;
+    const bool bProduct = ProductFor(Definition, Product);
+    bool bNeedsFit = bProduct || bAttached || Target.PaneUnits() || !LocalCuts.IsEmpty();
     if (!bNeedsFit && !Actor && !State.Exact.IsEmpty())
     {
         const auto Point = Target.Center();
@@ -1542,7 +1574,7 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
                 return false;
             }
         }
-        if (bAttached || PreparedMesh->bFitted)
+        if (bProduct || bAttached || PreparedMesh->bFitted)
         {
             // Reconstruct accepted geometry locally without authorizing a new placement.
             if (!(State.bRegionalCheckout ? StagePiece(Planet, Frame, Target, Definition, Id)
@@ -1551,6 +1583,13 @@ bool UArchitectBlockWorld::TrackPlacement(AActor& Planet, const FTransform& Fram
             Actor = State.Slots.FindRef(Target).Get();
             if (!Actor) return false;
         }
+    }
+    if (bProduct)
+    {
+        if (!Actor) return false;
+        if (!State.Stored) State.Stored = MakeShared<FArchitectRegions>();
+        State.Accepted.Add(Target, FPlanetBlocks::FAccepted{Id, State.NextOrder++});
+        return true;
     }
     // Moving fixtures keep their own projected surfaces. Never bake a
     // second, closed copy of the leaf into the static regional mesh.
@@ -3076,7 +3115,7 @@ bool UArchitectBlockWorld::StagePiece(AActor& Planet, const FTransform& PlanetFr
             }
         }
     }
-    Pending.Add(Request, {&Planet, Target, Block, Brick.Bounds, MoveTemp(Piece), PlanetFrame});
+    Pending.Add(Request, {&Planet, Target, Block, Brick.Bounds, MoveTemp(Piece), PlanetFrame, Definition});
     PreparedTarget.Reset();
     PreparedMesh.Reset();
     return true;
@@ -3268,6 +3307,7 @@ void UArchitectBlockWorld::Finish(const FGuid& Request, bool bConfirmed)
     if (bConfirmed && Block && State && Planet)
     {
         AdmitPiece(*State, *Block, Reserved.Target, Reserved.Bounds);
+        ConfigureProduct(*Block, Reserved.Definition, Request, Reserved.Target);
         if (Reserved.Piece)
             State->Accepted.Add(Reserved.Target, FPlanetBlocks::FAccepted{Request, State->NextOrder++});
         if (Reserved.Piece)
@@ -3344,6 +3384,7 @@ AActor* UArchitectBlockWorld::ReceivePiece(AActor& Planet, const FTransform& Pla
     {
         State.Slots.Add(Target, Block);
         AdmitPiece(State, *Block, Target, Brick.Bounds);
+        ConfigureProduct(*Block, Piece.Definition, Piece.Id, Target);
         State.Accepted.Add(Target, FPlanetBlocks::FAccepted{Piece.Id, State.NextOrder++});
     }
     return Block;
