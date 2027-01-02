@@ -208,6 +208,8 @@ struct FArchitectProduct
 {
     FSoftObjectPath Material;
     FSoftObjectPath Unit;
+    // Fraction of a unit cell. Short fixtures rest on its lower face.
+    FVector Size = FVector::OneVector;
     void (*Configure)(AActor&, FName, FGuid, const FArchitectBlockTarget&) = nullptr;
 };
 using FArchitectProductResolver = bool (*)(FName, FArchitectProduct&);

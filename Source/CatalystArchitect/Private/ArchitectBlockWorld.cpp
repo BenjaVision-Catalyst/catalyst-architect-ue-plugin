@@ -1085,6 +1085,27 @@ static bool FitUnit(TConstArrayView<FVector> Points, FTransform& Result)
     return true;
 }
 
+// FitUnit takes its Z axis from the first (lower) face normal. Scale the
+// procedural collision itself so cuts, floor traces and presentation agree.
+static bool ShapeProduct(FArchitectBrickMesh& Brick, FName Definition)
+{
+    FArchitectProduct Product;
+    if (!ProductFor(Definition,Product) || Product.Size==FVector::OneVector) return true;
+    FTransform Frame;
+    if (Product.Size.GetMin()<=0. || Product.Size.GetMax()>1. || !FitUnit(Brick.Vertices,Frame)) return false;
+    Brick.Bounds=FBox(ForceInit);
+    for (auto& Vertex : Brick.Vertices)
+    {
+        FVector P=Frame.InverseTransformPosition(Vertex);
+        P.Z-=50.;
+        P*=Product.Size;
+        P.Z+=50.;
+        Vertex=Frame.TransformPosition(P);
+        Brick.Bounds+=Brick.Center+Vertex;
+    }
+    return true;
+}
+
 bool UArchitectBlockWorld::IsPlacedBlock(const AActor* Actor, const AActor& Planet) const
 {
     static const FName BlockTag(TEXT("CatalystArchitectBlock"));
@@ -3083,6 +3104,12 @@ bool UArchitectBlockWorld::StagePiece(AActor& Planet, const FTransform& PlanetFr
         return false;
     }
 
+    if (!ShapeProduct(*PreparedMesh,Definition))
+    {
+        PreparedMesh.Reset();
+        PreparedTarget.Reset();
+        return false;
+    }
     const auto& Brick = *PreparedMesh;
     AActor* Block = SpawnPiece(Planet, PlanetFrame, Brick, Definition, Request);
     if (!Block)
@@ -3379,6 +3406,7 @@ AActor* UArchitectBlockWorld::ReceivePiece(AActor& Planet, const FTransform& Pla
     {
         BuildCell(Brick, Target.Cell, Target.CellGrid ? &*Target.CellGrid : nullptr);
     }
+    if (Piece.CutVertices.IsEmpty() && !ShapeProduct(Brick,Piece.Definition)) return nullptr;
     auto* Block = SpawnPiece(Planet, PlanetFrame, Brick, Piece.Definition, Piece.Id);
     if (Block)
     {
